@@ -96,7 +96,10 @@ main = true
   type = "string"
   required = true
 "#;
-    let rel = format!("linear/{}", afkd_plugin_host::plugins::MANIFEST_FILENAME);
+    let rel = format!(
+        "@local/linear/{}",
+        afkd_plugin_host::plugins::MANIFEST_FILENAME
+    );
     let (dir, _entry) = write_tree(&[(rel.as_str(), manifest)]);
     let path = dir.path().join(rel);
     (dir, path)

@@ -1,7 +1,6 @@
 //! The fixtures the plugin host's and the daemon's tests share: realistic proto 2 manifests
-//! ([`manifest_v2`]), a config tree written to disk ([`write_tree`], [`installed_tree`]),
-//! since the loader reads only from disk (reference §12.1: a package is a directory), and the
-//! agent kinds a load knows ([`agents`]).
+//! ([`manifest_v2`]) and a config tree written to disk ([`write_tree`], [`installed_tree`]),
+//! since the loader reads only from disk (reference §12.1: a package is a directory).
 
 #![allow(
     clippy::expect_used,
@@ -10,8 +9,10 @@
 )]
 
 use std::path::PathBuf;
+#[cfg(test)]
 use std::sync::LazyLock;
 
+#[cfg(test)]
 use afkd_lang::AgentDecl;
 
 use crate::plugins::Plugins;
@@ -20,8 +21,8 @@ pub mod manifest_v2;
 
 /// claude's and codex's declarations, read from their crates' manifests: the agent kinds the
 /// tests' loads know. The plugin host links neither crate, so it reads their files.
-#[must_use]
-pub fn agents() -> &'static [AgentDecl] {
+#[cfg(test)]
+pub(crate) fn agents() -> &'static [AgentDecl] {
     static AGENTS: LazyLock<Vec<AgentDecl>> = LazyLock::new(|| {
         [
             include_str!(concat!(

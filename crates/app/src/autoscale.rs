@@ -3470,7 +3470,7 @@ mod tests {
     /// A registry holding one installed plugin under `root`, `linear`, whose main trigger
     /// kind is a board tracker: the unit-drive spine, which takes its lane before it polls.
     fn linear_registry(root: &std::path::Path) -> ProviderRegistry {
-        let dir = root.join("linear");
+        let dir = root.join("@local/linear");
         std::fs::create_dir_all(&dir).expect("mk the plugin dir");
         std::fs::write(
             dir.join(afkd_plugin_host::plugins::MANIFEST_FILENAME),

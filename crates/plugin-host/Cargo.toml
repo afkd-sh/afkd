@@ -43,7 +43,7 @@ serde_json.workspace = true
 tar = "0.4"
 tempfile = { workspace = true, optional = true }
 thiserror.workspace = true
-# The plugin manifest parser (ADR-0082 §8): `<config dir>/plugins/<name>/afkd-plugin.toml`
+# The plugin manifest parser (ADR-0082 §8): `<config dir>/plugins/@scope/<name>/afkd-plugin.toml`
 # is read at discovery and never written, so this is the read half of `toml` only.
 toml.workspace = true
 # The tarball leg of `afk install` (ADR-0082 §11): one anonymous GET, whose streamed body

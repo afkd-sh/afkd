@@ -17,9 +17,9 @@ use afkd_lang::{qualified, Config, Service, Value};
 #[derive(Debug, Clone, Copy)]
 pub struct Within<'a> {
     /// The config the names resolve in.
-    pub config: &'a Config,
+    config: &'a Config,
     /// The configuration the names are declared under, or `None`.
-    pub configuration: Option<&'a str>,
+    configuration: Option<&'a str>,
 }
 
 impl<'a> Within<'a> {

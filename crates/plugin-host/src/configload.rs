@@ -31,13 +31,13 @@ pub enum Reading<'a> {
 impl<'a> Reading<'a> {
     /// Whether the entry file is run by hand.
     #[must_use]
-    pub fn by_hand(self) -> bool {
+    fn by_hand(self) -> bool {
         matches!(self, Self::ByHand)
     }
 
     /// What the load does with the tests.
     #[must_use]
-    pub fn tests(self) -> Tests<'a> {
+    fn tests(self) -> Tests<'a> {
         match self {
             Self::Daemon | Self::ByHand => Tests::Skip,
             Self::Tests(tests) => tests,
@@ -620,14 +620,14 @@ mod tests {
 
     #[test]
     fn imported_versions_names_each_import_once_with_the_version_installed_or_none() {
-        // `@acme/kanban` is installed at 0.1.0, and a flat `webui/` answers to `@local/webui`.
+        // `@acme/kanban` is installed at 0.1.0, and an unscoped `webui` under `@local`.
         let kanban = crate::testutil::manifest_v2::kanban_fixture("@acme/kanban");
         let webui =
             "name = \"webui\"\nversion = \"2.0.0-rc.1\"\nproto = 2\nshape = \"conf-pack\"\n\
                      source = \"https://example.com/afkd-webui\"\n";
         let (machine, _) = write_tree(&[
             ("@acme/kanban/afkd-plugin.toml", kanban.as_str()),
-            ("webui/afkd-plugin.toml", webui),
+            ("@local/webui/afkd-plugin.toml", webui),
         ]);
         let (plugins, faults) = Plugins::load_from(machine.path());
         assert!(faults.is_empty(), "{faults:?}");

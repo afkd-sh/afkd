@@ -20,7 +20,7 @@ use crate::install::{wait_bounded, Bounded, InstallProgress};
 
 /// How long `git clone` may take: without a bound an unreachable host would wedge
 /// `afk install` with no way to reach the child.
-pub(crate) const CLONE_TIMEOUT: Duration = Duration::from_secs(120);
+const CLONE_TIMEOUT: Duration = Duration::from_secs(120);
 
 /// How long an anonymous GET may spend dialling, shared with [`crate::pluginindex`].
 pub(crate) const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -40,11 +40,11 @@ const TARBALL_SUFFIXES: [&str; 2] = [".tar.gz", ".tgz"];
 
 /// The word in a tarball URL that stands for [`host_platform`]: the URL as written is what is
 /// recorded, so `update` asks the same fixed address for this host's archive each time.
-pub(crate) const PLATFORM_PLACEHOLDER: &str = "{platform}";
+const PLATFORM_PLACEHOLDER: &str = "{platform}";
 
 /// This host's platform as a release names its archive, `<arch>-<os>`: `x86_64-linux`,
 /// `aarch64-linux`, `aarch64-macos`.
-pub(crate) fn host_platform() -> String {
+fn host_platform() -> String {
     format!("{}-{}", std::env::consts::ARCH, std::env::consts::OS)
 }
 
@@ -425,7 +425,7 @@ fn unpack_tarball(
 /// agent never reads a proxy from the environment itself. A production fetch passes
 /// `ureq::Proxy::try_from_env()`, which honours `*_PROXY` and `NO_PROXY`; a loopback test
 /// passes `None`, so its fetch resolves no proxy host.
-pub(crate) fn agent_config(proxy: Option<ureq::Proxy>) -> ureq::config::Config {
+fn agent_config(proxy: Option<ureq::Proxy>) -> ureq::config::Config {
     ureq::Agent::config_builder()
         .timeout_connect(Some(CONNECT_TIMEOUT))
         .timeout_global(Some(FETCH_TIMEOUT))
@@ -510,7 +510,7 @@ fn exit_note(status: std::process::ExitStatus) -> String {
 }
 
 /// Folds a child's captured output onto one line; an empty capture is a stated absence.
-pub(crate) fn one_line(text: &str) -> String {
+fn one_line(text: &str) -> String {
     let folded = text
         .lines()
         .map(str::trim)

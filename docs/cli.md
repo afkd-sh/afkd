@@ -1270,12 +1270,14 @@ afkd: no plugins installed
 ```
 
 It reads each plugin's `afkd-plugin.toml` and never runs anything. A directory that
-holds no manifest is not a plugin and is passed over in silence. A manifest afkd
-cannot read, parse or believe is still installed, so it is **listed** — its version,
-shape and supplies are `—`, since afkd believes none of them, and its source is the
-`source` line its manifest records, read for that line alone, or `—` — and the header
-counts it. Its error is named on stderr and the exit is `1`, because a config whose
-meaning depends on what is installed must never quietly mean something else:
+holds no manifest is not a plugin and is passed over in silence. A manifest at
+`@scope/name` that afkd cannot read, parse or believe is still installed, so it is
+**listed** — its version, shape and supplies are `—`, since afkd believes none of them,
+and its source is the `source` line its manifest records, read for that line alone, or
+`—` — and the header counts it. A manifest directly at `plugins/<name>/`, outside every
+scope, is no plugin: it gets no row and is not counted. Either one's error is named on
+stderr and the exit is `1`, because a config whose meaning depends on what is installed
+must never quietly mean something else:
 
 ```text
 afkd: 5 plugins installed, 1 does not load
@@ -1291,7 +1293,8 @@ NAME          VERSION  SHAPE      SUPPLIES        SOURCE
 afk plugins: /home/you/.config/afkd/plugins/@local/zed/afkd-plugin.toml: declares plugin protocol 3; this afkd speaks plugin protocol 2
 ```
 
-[`afk update`](#afk-update-name--advance-installed-plugins) replaces such a plugin.
+[`afk update`](#afk-update-name--advance-installed-plugins) replaces a listed plugin that
+does not load.
 
 Takes no arguments, and no `@host` target — it answers for the machine it runs on.
 
@@ -1316,10 +1319,14 @@ Installed @afkd/linear 0.1.0 (provider) from https://github.com/afkd-sh/afkd-plu
 **An unscoped plugin is installed in the `@local` scope**: a manifest named `linear` is
 placed at `plugins/@local/linear/`, and `afk plugins`, `update` and `uninstall` all name
 it `@local/linear` from then on — a config file imports it by that name too. A scoped
-plugin keeps its own name. A plugin placed flat at `plugins/linear/` before the `@local`
-scope existed keeps loading, and updating, where it is, under its old name; installing
-`linear` again beside it is refused as already installed. Two plugins may share a leaf,
-such as `@acme/linear` and `@other/linear`.
+plugin keeps its own name. Two plugins may share a leaf, such as `@acme/linear` and
+`@other/linear`.
+
+No plugin loads from a manifest directly at `plugins/linear/`: it is a load fault. To
+recover, note the `source` its manifest records, delete `plugins/linear/` and install the
+plugin again. `afk update` and `afk uninstall` do not act on it, and installing alone does
+not clear the fault. The plugin's state directory and settings file are kept under
+`@local/linear`, so the reinstalled plugin picks both up.
 
 **On a terminal you watch it happen.** Each step prints a line on stderr as it starts, and
 under it a live line that is redrawn in place until the step ends: a filling bar for a
@@ -1517,13 +1524,14 @@ afk update: @local/linear: refused — trigger linear is held by service cards, 
 1 advanced, 1 refused
 ```
 
-**A plugin whose manifest does not load is replaced, not advanced.** `afk plugins` lists
-it with `—` for its version, so there is nothing to compare: any fetched version that
-loads takes its place. It is fetched from the `source` its old manifest records, read for
-that line alone. When even that cannot be read, the plugin's name goes through the index,
-as `afk install NAME` would, but only for `afk update NAME`, where you typed the name. The
-fetched tree is checked in staging like any other and swapped in with the same single
-rename, the [installed-for mark](#afk-install-source--fetch-a-plugin-and-place-it) kept,
+**A plugin whose manifest does not load is replaced, not advanced.** This holds for a plugin
+in a `@scope/name` directory. `afk plugins` lists it with `—` for its version, so there is
+nothing to compare: any fetched version that loads takes its place. It is fetched from the
+`source` its old manifest records, read for that line alone. When even that cannot be read,
+the plugin's name goes through the index, as `afk install NAME` would, but only for
+`afk update NAME`, where you typed the name. The fetched tree is checked in staging like
+any other and swapped in with the same single rename, the
+[installed-for mark](#afk-install-source--fetch-a-plugin-and-place-it) kept,
 and a tree that does not load either leaves the old directory exactly as it was. A bare
 `afk update` sweeps these too, and counts one as advanced when its manifest records a
 source it can read:
@@ -1544,9 +1552,9 @@ afk update: @acme/linear: its manifest records no source afkd can read, and a sw
 
 `install` and `update` agree on what is installed because both go by the plugin's
 directory: a plugin whose manifest does not load is still installed, so `afk install`
-refuses it with the hint to run `afk update`, and a directory holding no manifest at
-all is updated through the index by `afk update NAME`. `afk uninstall` still names only plugins that
-load.
+refuses it with the hint to run `afk update`, and a `@scope/name` directory holding no
+manifest at all is updated through the index by `afk update NAME`. `afk uninstall` still
+names only plugins that load.
 
 So a bare `afk update` exits `0` only when every plugin advanced or was already
 current. A name that is not an installed directory is a `1`, with the nearest installed

@@ -38,7 +38,7 @@ use afkd_wire::proto::MAX_LINE;
 use crate::jailed::{checked, Sent};
 use crate::pluginaction;
 use crate::plugincall::ProviderSettings;
-use crate::plugins::{ensure_state_dir, install_name, PluginKind};
+use crate::plugins::{ensure_state_dir, PluginKind};
 use crate::plugintrigger::exit_sentence;
 
 /// The keys a plugin worker kind's agent sends: the manifest's own, less afkd's common
@@ -69,9 +69,9 @@ const CALL: &str = "run";
 pub struct AgentSettings {
     /// The configuration the agent's name is declared under, `None` for a daemon running its
     /// own files.
-    pub configuration: Option<String>,
+    configuration: Option<String>,
     /// The settings the plugin is sent.
-    pub settings: serde_json::Value,
+    settings: serde_json::Value,
 }
 
 impl AgentSettings {
@@ -88,7 +88,8 @@ impl AgentSettings {
 /// A worker backed by an installed plugin's executable: one shared worker for every service,
 /// configured per agent, one child per task.
 pub struct PluginWorker {
-    /// The plugin providing this kind, named in every sentence this worker composes.
+    /// The install name of the plugin providing this kind, named in every sentence this worker
+    /// composes.
     plugin: String,
     /// The worker kind as the manifest names it.
     kind: String,
@@ -405,14 +406,14 @@ impl Worker for PluginWorker {
         record: &RunContext,
         tools_dir: Option<&std::path::Path>,
     ) -> Result<RunOutcome, WorkerError> {
-        let install = install_name(&self.plugin);
         let imported = self
             .imports
             .as_ref()
-            .is_some_and(|table| table.imports(&record.qualified(&install)));
+            .is_some_and(|table| table.imports(&record.qualified(&self.plugin)));
         if !imported {
             return Err(self.refused(format!(
-                "this scope's configuration imports no plugin {install}"
+                "this scope's configuration imports no plugin {}",
+                self.plugin
             )));
         }
         // An agent a call made carries the settings it was made with, which the body wrote as
@@ -683,7 +684,7 @@ role = "worker"
     /// The plugin directory holding `body` as its executable, with the manifest that
     /// declares it — the fixture every case below builds its worker from.
     fn plugin_dir(tmp: &std::path::Path, body: &str) -> PluginKind {
-        let dir = tmp.join("linear");
+        let dir = tmp.join("@local/linear");
         std::fs::create_dir_all(&dir).expect("mk the plugin dir");
         std::fs::write(dir.join(crate::plugins::MANIFEST_FILENAME), MANIFEST).expect("manifest");
         let exec = dir.join("bot");
@@ -988,7 +989,7 @@ role = "worker"
                 "missing",
                 // The manifest alone: nothing is ever written at `exec`.
                 Box::new(|root| {
-                    let dir = root.join("linear");
+                    let dir = root.join("@local/linear");
                     std::fs::create_dir_all(&dir).expect("mk the plugin dir");
                     std::fs::write(dir.join(crate::plugins::MANIFEST_FILENAME), MANIFEST)
                         .expect("manifest");
@@ -1058,7 +1059,7 @@ role = "worker"
             match worker(&decl).run(&adversarial_task(&root)) {
                 Err(WorkerError::Unavailable(sentence)) => {
                     assert!(
-                        sentence.contains("plugin `linear`")
+                        sentence.contains("plugin `@local/linear`")
                             && sentence.contains("worker kind `bot`"),
                         "{name} does not name the kind and the plugin: {sentence}"
                     );
@@ -1934,7 +1935,9 @@ main = true
                 Err(WorkerError::Prepare(why)) => {
                     assert!(why.contains(needle), "wanted `{needle}` in: {why}");
                     assert!(
-                        why.starts_with("worker kind `bot` is provided by plugin `linear`: "),
+                        why.starts_with(
+                            "worker kind `bot` is provided by plugin `@local/linear`: "
+                        ),
                         "{why}"
                     );
                 }

@@ -104,7 +104,7 @@ pub(crate) const CALL: &str = "call";
 /// The longest line a `call` request, a `call` reply and a `poll` reply may be, with its
 /// newline, so that a page of handles with their fields, a unit holding a nested message, and
 /// a keyboard of lists of lists fit; every other line keeps [`MAX_LINE`].
-pub const MAX_CALL_LINE: usize = 8 * 1024 * 1024;
+pub(crate) const MAX_CALL_LINE: usize = 8 * 1024 * 1024;
 
 /// How long one call may take: ten minutes, so a plugin can wait out the rate limit of the
 /// service it calls inside the call. A [`PluginSpine`] field, so the hang test injects a short
@@ -152,10 +152,9 @@ const MAX_ID: usize = 64;
 
 /// Everything a plugin trigger needs to talk to its child, its [`UnitsHalf`] `Config`.
 pub struct PluginSpine {
-    /// The plugin providing this kind, named in every sentence.
+    /// The install name (`@acme/kanban`) of the plugin providing this kind, named in every
+    /// sentence and what hook actions name it by.
     plugin: String,
-    /// Its install name (`@acme/kanban`, or `@local/x`), what hook actions name it by.
-    install: String,
     /// The trigger kind as its manifest names it.
     kind: String,
     /// The plugin protocol `hello` speaks.
@@ -418,7 +417,6 @@ impl PluginSpine {
     ) -> Result<Self, SettingsError> {
         Ok(Self {
             plugin: decl.plugin.clone(),
-            install: crate::plugins::install_name(&decl.plugin),
             kind: decl.kind.clone(),
             proto: decl.proto,
             exec: decl.exec.clone(),
@@ -1001,7 +999,6 @@ impl Pipe {
 /// the renewal thread and the watch thread, whose fetch is a `'static` closure.
 struct Wire {
     plugin: String,
-    install: String,
     kind: String,
     proto: u32,
     exec: PathBuf,
@@ -1320,13 +1317,8 @@ impl Wire {
         action: &str,
         args: Vec<(Option<String>, Value)>,
     ) -> Result<ActionEnd, String> {
-        let (args, mut secrets) = crate::pluginaction::call_args(
-            &self.install,
-            &self.plugin,
-            Some(&self.schema),
-            action,
-            args,
-        )?;
+        let (args, mut secrets) =
+            crate::pluginaction::call_args(&self.plugin, &self.schema, action, args)?;
         // Masked before the child reads the call, so its stderr cannot show what it was sent.
         self.mask.extend(&secrets);
         let request = CallRequest {
@@ -1334,7 +1326,7 @@ impl Wire {
             action,
             args,
         };
-        let returns = Returns::of(&self.install, &self.schema, action);
+        let returns = Returns::of(&self.plugin, &self.schema, action);
         let started = Instant::now();
         let (ok, error, made) = self
             .exchange_with(CALL, &request, |reply| {
@@ -1578,7 +1570,7 @@ impl PluginUnits {
     }
 
     /// Ends the arming's child.
-    pub(crate) fn shutdown(&self) {
+    fn shutdown(&self) {
         self.wire.shutdown();
     }
 
@@ -1603,7 +1595,7 @@ struct TriggerActions {
 
 impl PluginActions for TriggerActions {
     fn serves(&self, install: &str) -> bool {
-        install == self.wire.install
+        install == self.wire.plugin
     }
 
     /// Another plugin's action is refused; the evaluator sends it to a child of its own.
@@ -1616,7 +1608,7 @@ impl PluginActions for TriggerActions {
         if !self.serves(install) {
             return Err(format!(
                 "{install}.{action}: this trigger's child serves only plugin {}",
-                self.wire.install
+                self.wire.plugin
             ));
         }
         self.wire.action(action, args)
@@ -1632,16 +1624,11 @@ impl PluginActions for TriggerActions {
         if !self.serves(install) {
             return Err(format!(
                 "{install}.{withable}: this trigger's child serves only plugin {}",
-                self.wire.install
+                self.wire.plugin
             ));
         }
-        let (args, secrets) = crate::pluginaction::scope_args(
-            install,
-            &self.wire.plugin,
-            Some(&self.wire.schema),
-            withable,
-            args,
-        )?;
+        let (args, secrets) =
+            crate::pluginaction::scope_args(install, &self.wire.schema, withable, args)?;
         self.wire.mask.extend(&secrets);
         self.wire
             .scope(ENTER, withable, &args)
@@ -1666,10 +1653,7 @@ impl PluginScope for TriggerScope {
         self.wire
             .scope(EXIT, &self.withable, &self.args)
             .map_err(|problem| {
-                format!(
-                    "{}.{} teardown: {problem}",
-                    self.wire.install, self.withable
-                )
+                format!("{}.{} teardown: {problem}", self.wire.plugin, self.withable)
             })
     }
 }
@@ -1686,7 +1670,6 @@ impl UnitsHalf for PluginUnits {
         Self {
             wire: Arc::new(Wire {
                 plugin: cfg.plugin.clone(),
-                install: cfg.install.clone(),
                 kind: cfg.kind.clone(),
                 proto: cfg.proto,
                 exec: cfg.exec.clone(),
@@ -1847,7 +1830,7 @@ impl UnitsHalf for PluginUnits {
                 id: unit.id.clone(),
                 key: unit.key.clone(),
                 fields,
-                plugin: self.wire.install.clone(),
+                plugin: self.wire.plugin.clone(),
                 handle,
             })
         })
@@ -2096,11 +2079,7 @@ impl Trigger for PluginTrigger {
 
 /// Frames the child's stdout into [`ReplyLine`]s, each through a `cap`. Past the cap the rest
 /// is discarded through the next newline, so the next call reads a real reply.
-pub(crate) fn frame_replies(
-    mut reader: impl BufRead,
-    cap: usize,
-    tx: &mpsc::SyncSender<ReplyLine>,
-) {
+fn frame_replies(mut reader: impl BufRead, cap: usize, tx: &mpsc::SyncSender<ReplyLine>) {
     loop {
         let mut line = Vec::new();
         let Ok(read) =
@@ -2590,7 +2569,7 @@ main = true
             Self::kanban_named("@acme/kanban", calls, replies)
         }
 
-        /// [`kanban`](Self::kanban)'s plugin, its manifest naming it `name`: a flat
+        /// [`kanban`](Self::kanban)'s plugin, its manifest naming it `name`: an unscoped
         /// `kanban` is installed as `@local/kanban`, and its main kind registered as
         /// `@local/kanban.card`.
         fn kanban_named(name: &str, calls: &[&str], replies: &[(&str, &[&str])]) -> Self {
@@ -2618,7 +2597,8 @@ main = true
             let mut rows: Vec<(&str, &[&str])> = vec![("hello", &hello_row)];
             rows.extend_from_slice(replies);
             let body = by_call_script(&call_arms(&[], &rows, &log), &log);
-            let dir = tmp.path().join(name);
+            let install = crate::plugins::install_name(name);
+            let dir = tmp.path().join(&install);
             std::fs::create_dir_all(&dir).expect("mk the plugin dir");
             let manifest = crate::testutil::manifest_v2::kanban_fixture(name)
                 .replace("exec = \"afkd-kanban\"", "exec = \"bot\"")
@@ -2631,8 +2611,7 @@ main = true
             let exec = dir.join("bot");
             std::fs::write(&exec, body).expect("write the plugin executable");
             std::fs::set_permissions(&exec, std::fs::Permissions::from_mode(0o755)).expect("chmod");
-            let kind = format!("{}.{kind}", crate::plugins::install_name(name));
-            let decl = discovered(tmp.path(), &kind);
+            let decl = discovered(tmp.path(), &format!("{install}.{kind}"));
             Self {
                 tmp,
                 decl,
@@ -2693,7 +2672,7 @@ main = true
             body: &str,
             manifest: &str,
         ) -> Self {
-            let dir = tmp.path().join("linear");
+            let dir = tmp.path().join("@local/linear");
             std::fs::create_dir_all(&dir).expect("mk the plugin dir");
             std::fs::write(dir.join(crate::plugins::MANIFEST_FILENAME), manifest)
                 .expect("manifest");
@@ -2707,7 +2686,7 @@ main = true
         /// The manifest alone: nothing is ever written at `exec`.
         fn without_executable() -> Self {
             let tmp = tempfile::tempdir().expect("tempdir");
-            let dir = tmp.path().join("linear");
+            let dir = tmp.path().join("@local/linear");
             std::fs::create_dir_all(&dir).expect("mk the plugin dir");
             std::fs::write(dir.join(crate::plugins::MANIFEST_FILENAME), MANIFEST)
                 .expect("manifest");
@@ -2758,8 +2737,8 @@ main = true
         }
     }
 
-    /// The `linear` trigger declaration discovered under `root`, registered as the flat
-    /// plugin's `@local/linear.linear`.
+    /// The `linear` trigger declaration discovered under `root`, registered as
+    /// `@local/linear.linear`.
     fn declared(root: &Path) -> PluginKind {
         discovered(root, "@local/linear.linear")
     }
@@ -3137,7 +3116,8 @@ main = true
         match outcome {
             DriveOutcome::Faulted(reason) => {
                 assert!(
-                    reason.contains("trigger kind `linear`") && reason.contains("plugin `linear`"),
+                    reason.contains("trigger kind `linear`")
+                        && reason.contains("plugin `@local/linear`"),
                     "the fault does not name the kind and the plugin: {reason}"
                 );
                 reason
@@ -3874,7 +3854,7 @@ main = true
         let failed = armed.runs_failed();
         assert_eq!(failed.len(), 1, "one miss, one failed run: {failed:?}");
         assert!(
-            failed[0].contains("trigger kind `linear` is provided by plugin `linear`")
+            failed[0].contains("trigger kind `linear` is provided by plugin `@local/linear`")
                 && failed[0].contains("did not answer `poll` within"),
             "the failed run names the plugin and the call it missed: {}",
             failed[0]
@@ -4358,7 +4338,7 @@ main = true
             "  RuntimeError: 認証に失敗しました",
         ] {
             assert!(
-                logged.contains(&format!("[linear:err] {line}")),
+                logged.contains(&format!("[@local/linear:err] {line}")),
                 "the stderr line is teed with its source tag: {logged}"
             );
         }
@@ -4757,7 +4737,7 @@ main = true
         assert!(
             armed
                 .logged()
-                .contains("plugin `linear` has no release call"),
+                .contains("plugin `@local/linear` has no release call"),
             "{}",
             armed.logged()
         );
@@ -5675,7 +5655,7 @@ main = true
 
     #[test]
     fn a_units_fields_are_typed_and_reach_every_slot() {
-        // A flat plugin: its manifest names it `kanban`, it is installed as `@local/kanban`,
+        // An unscoped plugin: its manifest names it `kanban`, it is installed as `@local/kanban`,
         // and an unsent field's message names the latter — the name the config imports.
         let title = "カード ✓ — \"q\" `$(id)`\nsecond line";
         let reply = serde_json::json!({

@@ -36,9 +36,8 @@ use afkd_wire::paths::{anchor_unset, config_dir, Family, ENTRY_FILENAME, PLUGINS
 use crate::fetch::{fetch_into, FetchFault, PluginSource};
 use crate::pluginindex::{index_url, is_name, resolve, IndexFault};
 use crate::plugins::{
-    install_name, installed_state_root, is_plugin_name, manifest_facts, same_plugin,
-    state_dir_under, InstalledPlugin, ManifestFacts, Plugins, PluginsRoot, RefusedPlugin,
-    MANIFEST_FILENAME,
+    install_name, installed_state_root, is_plugin_name, manifest_facts, InstalledPlugin,
+    ManifestFacts, Plugins, PluginsRoot, RefusedPlugin, MANIFEST_FILENAME,
 };
 use crate::reach::{collect_reachable_refs, ReachableRefs, Within};
 
@@ -373,12 +372,10 @@ pub fn install_plugin(
 
     let place = install_name(&facts.name);
     let live = plugins_root.join(&place);
-    // A flat `plugins/<name>/` is the same plugin; installing beside it would list it twice.
-    let flat = plugins_root.join(&facts.name);
-    if let Some(path) = [&live, &flat].into_iter().find(|path| path.exists()) {
+    if live.exists() {
         return Err(PluginVerbError::AlreadyInstalled {
-            name: if path == &live { place } else { facts.name },
-            path: path.clone(),
+            name: place,
+            path: live,
         });
     }
 
@@ -503,16 +500,16 @@ fn placed_under(root: &Path) -> Vec<Placed> {
     placed
 }
 
-/// The plugin `name` among `placed`, exactly. Failing that, a usable name whose directory is
-/// there holds a plugin discovery could not read at all, so it is restored with no source to
-/// read; the same directory test as `install`'s. Otherwise the fault naming the nearest
-/// spelling among both kinds.
+/// The plugin `name` among `placed`, exactly. Failing that, a usable `@scope/name` whose
+/// directory is there holds a plugin discovery could not read at all, so it is restored with no
+/// source to read; the same directory test as `install`'s. Otherwise the fault naming the
+/// nearest spelling among both kinds.
 fn find_placed(root: &Path, placed: &[Placed], name: &str) -> Result<Placed, PluginVerbError> {
     if let Some(found) = placed.iter().find(|plugin| plugin.name() == name) {
         return Ok(found.clone());
     }
     let dir = root.join(name);
-    if is_plugin_name(name) && dir.is_dir() {
+    if name.starts_with('@') && is_plugin_name(name) && dir.is_dir() {
         return Ok(Placed::Refused(RefusedPlugin {
             name: name.to_owned(),
             dir,
@@ -554,7 +551,7 @@ fn restore(
         fetch_and_peek(&requested.source, &requested.word, &stage, groups, progress)
             .map_err(|err| requested.blame(err))?;
 
-    if !same_plugin(&refused.name, &facts.name) {
+    if install_name(&facts.name) != refused.name {
         return Err(PluginVerbError::Renamed {
             installed: refused.name.clone(),
             declared: install_name(&facts.name),
@@ -651,11 +648,7 @@ fn update_imported_under(
 ) -> UpdateOutcome {
     let plugins_root = config_dir.join(PLUGINS_SUBDIR_LEAF);
     let installed = installed_under(&plugins_root);
-    // Matched as a configuration names it, so a flat `webui/` answers to `@local/webui`.
-    let Some(entry) = installed
-        .iter()
-        .find(|plugin| install_name(&plugin.name) == name)
-    else {
+    let Some(entry) = installed.iter().find(|plugin| plugin.name == name) else {
         return UpdateOutcome::Failed {
             problem: format!("{name} is not installed on this machine"),
         };
@@ -702,7 +695,7 @@ fn advance(
 
     // A source that has renamed itself is a different plugin: placing it would write under a
     // name nobody asked about. Checked before the version, so a rename is never a no-op.
-    if !same_plugin(&entry.name, &facts.name) {
+    if install_name(&facts.name) != entry.name {
         return Err(PluginVerbError::Renamed {
             installed: entry.name.clone(),
             declared: install_name(&facts.name),
@@ -866,7 +859,7 @@ fn uninstall_under(
     }
 
     // An import of a plugin that is gone fails the next load, whatever the plugin's shape.
-    let imports = config_imports(&install_name(&entry.name), &entry_file, &plugins, agents);
+    let imports = config_imports(&entry.name, &entry_file, &plugins, agents);
     if !imports.is_empty() {
         return Err(PluginVerbError::ImportedBy {
             plugin: entry.name,
@@ -886,10 +879,7 @@ fn uninstall_under(
 
     // A scope the last plugin just left is litter afkd made; `remove_dir` leaves a scope
     // still holding a sibling, and a failure here is ignored.
-    if let Some(scope) = live
-        .parent()
-        .filter(|parent| *parent != plugins_root.as_path())
-    {
+    if let Some(scope) = live.parent() {
         let _ = fs::remove_dir(scope);
     }
 
@@ -917,7 +907,7 @@ fn remove_state_dir(root: Option<&Path>, plugin: &str) -> Result<Vec<String>, Pl
             anchor_unset(Family::State)
         )]);
     };
-    let dir = state_dir_under(root, plugin);
+    let dir = root.join(plugin);
     if dir.symlink_metadata().is_ok() {
         fs::remove_dir_all(&dir).map_err(|source| PluginVerbError::Io {
             path: dir.clone(),
@@ -1496,8 +1486,8 @@ fn installed_under(root: &Path) -> Vec<InstalledPlugin> {
     Plugins::load_from(root).0.installed().to_vec()
 }
 
-/// The installed plugin `name`, or the fault naming the nearest spelling; a bare `inbox`
-/// finds `@local/inbox`.
+/// The installed plugin `name`, exactly, or the fault naming the nearest spelling: a bare
+/// `inbox` is not installed, and is hinted at `@local/inbox`.
 fn find_installed<'a>(
     installed: &'a [InstalledPlugin],
     name: &str,
@@ -1696,9 +1686,9 @@ role = "worker"
                         name = \"linear\"\n\
                         role = \"trigger\"\n\
                         slot = [ { name = \"on_run\", param = [ { name = \"run\", type = \"afkd.Run\" } ] } ]\n";
-        // Under a directory named for the plugin, so the re-read below can go through
-        // discovery's own loader rather than a second parser.
-        let home = root.path().join("linear");
+        // Where the plugin would be placed, so the re-read below can go through discovery's
+        // own loader rather than a second parser.
+        let home = root.path().join("@local/linear");
         fs::create_dir_all(&home).expect("mk");
         let path = home.join(MANIFEST_FILENAME);
         fs::write(&path, manifest).expect("write");
@@ -1737,9 +1727,9 @@ role = "worker"
     /// decodes the TOML escapes.
     fn placed_source(manifest_path: &Path) -> String {
         let root = manifest_path
-            .parent()
-            .and_then(Path::parent)
-            .expect("the manifest sits under <root>/<name>/");
+            .ancestors()
+            .nth(3)
+            .expect("the manifest sits under <root>/@scope/<name>/");
         let (plugins, faults) = Plugins::load_from(root);
         assert!(faults.is_empty(), "{faults:?}");
         plugins
@@ -2257,50 +2247,52 @@ standup :: service(manual) {
     fn a_name_that_is_not_installed_names_the_nearest_one() {
         let installed = vec![
             InstalledPlugin {
-                name: "linear".into(),
+                name: "@local/linear".into(),
                 version: "0.3.1".into(),
                 proto: crate::plugins::PROTO_V2,
                 shape: PluginShape::Provider,
                 source: "https://github.com/example/afkd-linear".into(),
                 kinds: vec!["service linear".into()],
                 skills: Vec::new(),
-                exec: Some(PathBuf::from("/srv/plugins/linear/afkd-linear")),
-                dir: PathBuf::from("/srv/plugins/linear"),
+                exec: Some(PathBuf::from("/srv/plugins/@local/linear/afkd-linear")),
+                dir: PathBuf::from("/srv/plugins/@local/linear"),
                 schema: afkd_lang::PluginSchema::default(),
                 state_dir: None,
             },
             InstalledPlugin {
-                name: "notify".into(),
+                name: "@local/notify".into(),
                 version: "1.0.0".into(),
                 proto: crate::plugins::PROTO_V2,
                 shape: PluginShape::Companion,
-                source: "/srv/plugins/notify".into(),
+                source: "/srv/notify".into(),
                 kinds: Vec::new(),
                 skills: Vec::new(),
-                exec: Some(PathBuf::from("/srv/plugins/notify/notify")),
-                dir: PathBuf::from("/srv/plugins/notify"),
+                exec: Some(PathBuf::from("/srv/plugins/@local/notify/notify")),
+                dir: PathBuf::from("/srv/plugins/@local/notify"),
                 schema: afkd_lang::PluginSchema::default(),
                 state_dir: None,
             },
         ];
-        let fault = find_installed(&installed, "linaer").expect_err("a typo is not installed");
+        let fault =
+            find_installed(&installed, "@local/linaer").expect_err("a typo is not installed");
         let rendered = fault.to_string();
-        assert!(rendered.contains("`linaer`"), "{rendered}");
-        assert!(rendered.contains("did you mean `linear`"), "{rendered}");
+        assert!(rendered.contains("`@local/linaer`"), "{rendered}");
+        assert!(
+            rendered.contains("did you mean `@local/linear`"),
+            "{rendered}"
+        );
 
         // Nothing close enough earns no hint rather than a misleading one.
         let fault = find_installed(&installed, "something-else").expect_err("not installed");
         assert!(!fault.to_string().contains("did you mean"), "{fault}");
 
-        find_installed(&installed, "notify").expect("an installed name resolves");
+        find_installed(&installed, "@local/notify").expect("an installed name resolves");
 
         // A bare name installed under `@local` is named outright: no edit distance reaches
-        // `@local/kanban` from `kanban`.
-        let mut local = installed.clone();
-        local[0].name = "@local/kanban".into();
-        let fault = find_installed(&local, "kanban").expect_err("the bare name is not listed");
+        // `@local/notify` from `notify`.
+        let fault = find_installed(&installed, "notify").expect_err("the bare name is not listed");
         assert!(
-            fault.to_string().contains("did you mean `@local/kanban`"),
+            fault.to_string().contains("did you mean `@local/notify`"),
             "{fault}"
         );
     }
@@ -2322,7 +2314,7 @@ standup :: service(manual) {
 
     /// Hand-places a proto 2 `kanban` at `<plugins root>/<dir>` declaring `name` at 0.1.0,
     /// its recorded source a checkout at 0.2.0 declaring `upstream`, its manifest with `edit`
-    /// applied — what `update` meets with the plugin placed flat or under `@local/`.
+    /// applied — what `update` meets with a plugin placed under its scope.
     fn placed_for_update(
         root: &Path,
         dir: &str,
@@ -2428,7 +2420,7 @@ standup :: service(manual) {
     fn a_sweep_never_asks_the_index_for_a_plugin_whose_manifest_cannot_be_read() {
         let root = tempfile::tempdir().expect("tempdir");
         let plugins_root = root.path().join("config").join("plugins");
-        let manifest = plugins_root.join("kanban").join(MANIFEST_FILENAME);
+        let manifest = plugins_root.join("@local/kanban").join(MANIFEST_FILENAME);
         fs::create_dir_all(manifest.parent().expect("dir")).expect("mk placed");
         fs::write(&manifest, "this is not toml at all {{{").expect("write placed");
         let refused = match placed_under(&plugins_root).as_slice() {
@@ -2447,10 +2439,13 @@ standup :: service(manual) {
         )
         .expect_err("a sweep has no source to restore from");
         assert!(
-            matches!(&fault, PluginVerbError::NoRecordedSource { name } if name == "kanban"),
+            matches!(&fault, PluginVerbError::NoRecordedSource { name } if name == "@local/kanban"),
             "{fault:?}"
         );
-        assert!(fault.to_string().contains("afk update kanban"), "{fault}");
+        assert!(
+            fault.to_string().contains("afk update @local/kanban"),
+            "{fault}"
+        );
         assert_eq!(
             fs::read(&manifest).expect("still there"),
             b"this is not toml at all {{{"
@@ -2464,13 +2459,13 @@ standup :: service(manual) {
     #[test]
     fn a_plugin_whose_manifest_does_not_load_is_restored_from_its_recorded_source() {
         let root = tempfile::tempdir().expect("tempdir");
-        let refused = placed_refused(root.path(), "kanban", "kanban", "kanban", &|m| m);
+        let refused = placed_refused(root.path(), "@local/kanban", "kanban", "kanban", &|m| m);
         assert!(
             refused.source.is_some(),
             "the lenient read finds the source"
         );
         // The organization that installed it keeps it.
-        let placed = root.path().join("config/plugins/kanban");
+        let placed = root.path().join("config/plugins/@local/kanban");
         fs::write(placed.join(INSTALLED_FOR_FILENAME), "acme\n").expect("mark");
 
         assert_eq!(
@@ -2490,7 +2485,7 @@ standup :: service(manual) {
     #[test]
     fn a_source_that_still_declares_a_refused_manifest_leaves_the_plugin_as_it_was() {
         let root = tempfile::tempdir().expect("tempdir");
-        let refused = placed_refused(root.path(), "kanban", "kanban", "kanban", &|m| {
+        let refused = placed_refused(root.path(), "@local/kanban", "kanban", "kanban", &|m| {
             written_with_string(&m)
         });
         let manifest = refused.dir.join(MANIFEST_FILENAME);
@@ -2511,7 +2506,7 @@ standup :: service(manual) {
     #[test]
     fn a_source_that_declares_another_plugin_is_refused_for_a_refused_plugin_too() {
         let root = tempfile::tempdir().expect("tempdir");
-        let refused = placed_refused(root.path(), "kanban", "kanban", "other", &|m| m);
+        let refused = placed_refused(root.path(), "@local/kanban", "kanban", "other", &|m| m);
         let manifest = refused.dir.join(MANIFEST_FILENAME);
         let before = fs::read(&manifest).expect("placed manifest");
 
@@ -2521,7 +2516,7 @@ standup :: service(manual) {
                 declared,
             }) => assert_eq!(
                 (installed.as_str(), declared.as_str()),
-                ("kanban", "@local/other")
+                ("@local/kanban", "@local/other")
             ),
             other => panic!("a rename is refused, got {other:?}"),
         }
@@ -2532,38 +2527,53 @@ standup :: service(manual) {
     fn update_finds_a_refused_manifest_and_a_bare_directory_by_name_and_hints_a_typo() {
         let root = tempfile::tempdir().expect("tempdir");
         let plugins_root = root.path().join("plugins");
-        plant_source(&plugins_root, "linear", &linear_manifest());
+        plant_source(&plugins_root, "@local/linear", &linear_manifest());
         plant_source(
             &plugins_root,
-            "kanban",
+            "@local/kanban",
             &written_with_string(&crate::testutil::manifest_v2::kanban_fixture("kanban")),
         );
         // A stray directory with no manifest at all, which `install` calls installed too.
-        fs::create_dir_all(plugins_root.join("notes")).expect("mk notes");
+        fs::create_dir_all(plugins_root.join("@local/notes")).expect("mk notes");
+        // A manifest directly under the plugins root is no plugin, though its directory is
+        // there.
+        let flat_manifest = linear_manifest().replacen("name = \"linear\"", "name = \"relay\"", 1);
+        let flat = plant_source(&plugins_root, "relay", &flat_manifest);
 
         let placed = placed_under(&plugins_root);
         let names: Vec<&str> = placed.iter().map(Placed::name).collect();
         assert_eq!(
             names,
-            ["kanban", "linear"],
+            ["@local/kanban", "@local/linear"],
             "both kinds, in directory order"
         );
 
         let found = |name: &str| find_placed(&plugins_root, &placed, name);
-        assert!(matches!(found("linear"), Ok(Placed::Loads(_))));
-        match found("kanban") {
+        assert!(matches!(found("@local/linear"), Ok(Placed::Loads(_))));
+        match found("@local/kanban") {
             Ok(Placed::Refused(refused)) => assert!(refused.source.is_some()),
             other => panic!("a refused manifest is found: {other:?}"),
         }
-        match found("notes") {
+        match found("@local/notes") {
             Ok(Placed::Refused(refused)) => {
                 assert_eq!(refused.source, None);
-                assert_eq!(refused.dir, plugins_root.join("notes"));
+                assert_eq!(refused.dir, plugins_root.join("@local/notes"));
             }
             other => panic!("a bare directory is found: {other:?}"),
         }
+        match found("relay") {
+            Err(PluginVerbError::NotInstalled { name, .. }) => assert_eq!(name, "relay"),
+            other => panic!("a bare name is not installed: {other:?}"),
+        }
+        assert_eq!(
+            fs::read_to_string(flat.join(MANIFEST_FILENAME)).expect("still there"),
+            flat_manifest
+        );
 
-        for (typo, nearest) in [("linaer", "linear"), ("kanbna", "kanban")] {
+        for (typo, nearest) in [
+            ("@local/linaer", "@local/linear"),
+            ("@local/kanbna", "@local/kanban"),
+        ] {
             let fault = found(typo).expect_err("a typo is not installed");
             assert!(
                 fault
@@ -2579,14 +2589,14 @@ standup :: service(manual) {
     }
 
     #[test]
-    fn update_of_a_flat_or_local_plugin_advances_it_in_place_or_refuses_a_rename() {
-        // A plugin placed flat or under `@local/` (its manifest still unscoped) advances
-        // where it is — update never moves it — and a flat one whose source now declares
-        // another name is refused, untouched.
-        for (dir, upstream, want) in [
-            ("kanban", "kanban", Ok("@local/kanban")),
-            ("@local/kanban", "kanban", Ok("kanban")),
-            ("kanban", "other", Err(("kanban", "@local/other"))),
+    fn update_of_a_local_plugin_advances_it_in_place_or_refuses_a_rename() {
+        // A plugin under `@local/` (its manifest still unscoped) advances where it is — update
+        // never moves it — and one whose source now declares another name is refused,
+        // untouched.
+        let dir = "@local/kanban";
+        for (upstream, want) in [
+            ("kanban", Ok("kanban")),
+            ("other", Err((dir, "@local/other"))),
         ] {
             let root = tempfile::tempdir().expect("tempdir");
             let entry = placed_for_update(root.path(), dir, "kanban", upstream, &|m| m);
@@ -2615,7 +2625,7 @@ standup :: service(manual) {
                 }
                 (got, want) => panic!("{dir} ← {upstream}: {got:?}, wanted {want:?}"),
             }
-            let elsewhere = want.unwrap_or("@local");
+            let elsewhere = want.map_or_else(|(_, declared)| declared, |name| name);
             assert!(
                 !root.path().join("config/plugins").join(elsewhere).exists(),
                 "{dir}: nothing is placed at {elsewhere}"
@@ -2876,18 +2886,6 @@ standup :: service(manual) {
             fs::read(entry.dir.join(MANIFEST_FILENAME)).expect("placed manifest"),
             placed
         );
-
-        // A flat plugin answers to the name a configuration imports it by.
-        let flat = tempfile::tempdir().expect("tempdir");
-        placed_for_update(flat.path(), "kanban", "kanban", "kanban", &|m| m);
-        assert_eq!(
-            update_held(flat.path(), "@local/kanban", &[]),
-            UpdateOutcome::Advanced {
-                from: "0.1.0".into(),
-                to: "0.2.0".into()
-            }
-        );
-        assert_eq!(placed_version(flat.path(), "kanban"), "0.2.0");
     }
 
     #[test]
@@ -3034,13 +3032,13 @@ standup :: service(manual) {
 
         // A plugin that never ran a child has none, which is no fault.
         assert_eq!(
-            remove_state_dir(Some(&root), "inbox").expect("nothing to remove"),
+            remove_state_dir(Some(&root), "@local/inbox").expect("nothing to remove"),
             Vec::<String>::new()
         );
 
         // With no state directory to read, nothing is touched and one sentence says so.
         fs::create_dir_all(root.join("@local/inbox")).expect("mk");
-        let warnings = remove_state_dir(None, "inbox").expect("not refused");
+        let warnings = remove_state_dir(None, "@local/inbox").expect("not refused");
         assert_eq!(
             warnings,
             [format!(

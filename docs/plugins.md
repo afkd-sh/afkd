@@ -68,10 +68,11 @@ the scope directory, and `afk uninstall` removes it again once the last plugin l
 so a scope is never something you make by hand. Two scopes may hold the same leaf:
 `@examples/web_ui` and `@other/web_ui` are two different plugins, installed side by side,
 and a config file tells them apart by the full install name it imports. Every verb names an
-unscoped plugin by its install name too: `afk update @local/inbox`. A flat
-`plugins/inbox/` placed before the `@local` scope existed still loads and updates where it
-is, under the name `inbox`. What your plugin keeps between calls does not go here: afkd
-gives each installed plugin a directory of its own under its state directory
+unscoped plugin by its install name too: `afk update @local/inbox`. A manifest directly in
+`plugins/inbox/`, outside every scope, is a load fault and no plugin: note the `source` it
+records, delete `plugins/inbox/` and install the plugin again with `afk install`. What your
+plugin keeps between calls does not go here: afkd gives each installed plugin a directory of
+its own under its state directory
 ([a directory that outlives the call](#a-directory-that-outlives-the-call)).
 
 The config directory is `$AFKD_HOME` when set, else `$XDG_CONFIG_HOME/afkd`, else
@@ -83,7 +84,8 @@ Discovery is strict in four ways worth knowing before you debug one:
 - **A manifest afkd cannot read, parse or believe is a named load fault**, reported the
   same way by `afk validate`, `afk doctor`, `afk plugins` and a daemon start alike. It
   is never a directory quietly skipped: a config whose meaning depends on what is
-  installed must not quietly mean something else.
+  installed must not quietly mean something else. A manifest directly in
+  `plugins/<name>/` is such a fault, whatever it says.
 - **A built-in kind is never shadowed.** A manifest declaring a kind afkd already has is
   refused, naming the collision.
 - **A running daemon never rescans.** Discovery happens at load, so installing a plugin

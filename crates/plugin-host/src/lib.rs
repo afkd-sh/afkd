@@ -18,7 +18,7 @@
 )]
 
 pub mod configload;
-pub mod fetch;
+mod fetch;
 pub mod install;
 mod jailed;
 pub mod pluginaction;

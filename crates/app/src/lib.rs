@@ -4378,11 +4378,15 @@ role = "worker"
         let _guard = ENV_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
         let home = tempfile::tempdir().expect("tempdir");
         let root = config_dir_in(home.path()).join(paths::PLUGINS_SUBDIR_LEAF);
+        let manifest = |name: &str| {
+            root.join("@local")
+                .join(name)
+                .join(afkd_plugin_host::plugins::MANIFEST_FILENAME)
+        };
         for (name, proto) in [("linear", 2), ("aa", 3), ("zed", 4)] {
-            std::fs::create_dir_all(root.join(name)).expect("plugin dir");
+            std::fs::create_dir_all(root.join("@local").join(name)).expect("plugin dir");
             std::fs::write(
-                root.join(name)
-                    .join(afkd_plugin_host::plugins::MANIFEST_FILENAME),
+                manifest(name),
                 plugin_manifest()
                     .replacen("name = \"linear\"", &format!("name = \"{name}\""), 1)
                     .replace("proto = 2", &format!("proto = {proto}")),
@@ -4394,10 +4398,6 @@ role = "worker"
         let strict = ProviderRegistry::from_root_strict(&PluginsRoot::installed());
         restore_home(prior);
 
-        let manifest = |name: &str| {
-            root.join(name)
-                .join(afkd_plugin_host::plugins::MANIFEST_FILENAME)
-        };
         assert_eq!(
             findings.iter().map(|f| f.file.clone()).collect::<Vec<_>>(),
             [manifest("aa"), manifest("zed")],

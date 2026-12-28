@@ -925,8 +925,8 @@ mod tests {
 
     /// A registry over a tempdir holding one `provider` (`kanban`), one `companion`
     /// (`webui`) declaring a realistic typed `[config]`, and one `conf-pack` (`notes`), each
-    /// placed flat — so a companion's lookup is asserted against a real manifest among the
-    /// other two shapes rather than a hand-built record.
+    /// unscoped and so under `@local` — so a companion's lookup is asserted against a real
+    /// manifest among the other two shapes rather than a hand-built record.
     fn registry_with_three_shapes(root: &std::path::Path) -> ProviderRegistry {
         let plant = |dir: &str, body: &str| {
             let home = root.join(dir);
@@ -934,11 +934,11 @@ mod tests {
             std::fs::write(home.join("afkd-plugin.toml"), body).expect("manifest");
         };
         plant(
-            "kanban",
+            "@local/kanban",
             &afkd_plugin_host::testutil::manifest_v2::kanban_fixture("kanban"),
         );
         plant(
-            "webui",
+            "@local/webui",
             "name = \"webui\"\nversion = \"0.1.0\"\nproto = 2\nshape = \"companion\"\n\
              source = \"https://github.com/example/afkd-webui\"\nexec = \"webui\"\n\
              \n[[config.setting]]\nname = \"port\"\ntype = \"int\"\nrequired = true\n\
@@ -946,7 +946,7 @@ mod tests {
              \n[[config.setting]]\nname = \"allow\"\ntype = \"list[str]\"\n",
         );
         plant(
-            "notes",
+            "@local/notes",
             "name = \"notes\"\nversion = \"1.2.0\"\nproto = 2\nshape = \"conf-pack\"\n\
              source = \"https://github.com/example/afkd-notes\"\n",
         );
@@ -1078,11 +1078,11 @@ mod tests {
         assert_ne!(companion_specs(&providers, &changed), specs);
     }
 
-    /// A companion placed flat, `plugins/webui/`, is `@local/webui` to a config, which names
-    /// it through `lang_installed`. The fold resolves it by that install name, so it starts
-    /// rather than being silently skipped — and only the companion does, among three shapes.
+    /// A companion whose manifest declares the unscoped `webui` is `@local/webui` to a
+    /// config. The fold resolves it by that install name, so it starts rather than being
+    /// silently skipped — and only the companion does, among three shapes.
     #[test]
-    fn a_flat_directory_companion_starts_under_its_local_name() {
+    fn an_unscoped_companion_starts_under_its_local_name() {
         let tmp = tempfile::tempdir().expect("tempdir");
         let providers = registry_with_three_shapes(tmp.path());
         let config = Config {
@@ -1099,8 +1099,8 @@ mod tests {
             panic!("one companion: {specs:?}");
         };
         assert_eq!(spec.name, "@local/webui");
-        assert_eq!(spec.dir, tmp.path().join("webui"));
-        assert_eq!(spec.exec, tmp.path().join("webui/webui"));
+        assert_eq!(spec.dir, tmp.path().join("@local/webui"));
+        assert_eq!(spec.exec, tmp.path().join("@local/webui/webui"));
         assert_eq!(spec.proto, afkd_plugin_host::plugins::PROTO_V2);
         assert_eq!(spec.settings, serde_json::json!({}));
     }
@@ -1242,7 +1242,7 @@ mod tests {
     /// A plugin `provider` whose `linear` trigger kind declares a board tracker's typed
     /// settings — three required strings, a `list` filter and a duration.
     fn plant_lifecycle_provider(root: &std::path::Path) -> ProviderRegistry {
-        let home = root.join("linear");
+        let home = root.join("@local/linear");
         std::fs::create_dir_all(&home).expect("plugin dir");
         let setting = |name: &str, ty: &str| format!("[[kind.setting]]\nname = \"{name}\"\n{ty}\n");
         std::fs::write(

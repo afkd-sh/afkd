@@ -247,7 +247,7 @@ fn afkd_plugins_reports_a_broken_manifest_and_exits_1() {
     // exactly the silent skip.
     let dir = dir_with_config(NEUTRAL);
     install(dir.path(), "@local/linear", &manifest());
-    install(dir.path(), "zed", "this is not toml at all {{{");
+    install(dir.path(), "@local/zed", "this is not toml at all {{{");
 
     let (out, err, code) = run(dir.path(), &["plugins"]);
     assert_eq!(code, Some(1), "{out}{err}");
@@ -258,8 +258,9 @@ fn afkd_plugins_reports_a_broken_manifest_and_exits_1() {
     assert!(out.lines().any(|l| l.starts_with("@local/linear")), "{out}");
     // Its text is no TOML, so no source can be read: every other cell is a dash too.
     assert!(
-        out.lines()
-            .any(|l| l.split_whitespace().collect::<Vec<_>>() == ["zed", "—", "—", "—", "—"]),
+        out.lines().any(
+            |l| l.split_whitespace().collect::<Vec<_>>() == ["@local/zed", "—", "—", "—", "—"]
+        ),
         "the refused plugin has its row: {out}"
     );
     assert!(
@@ -267,10 +268,81 @@ fn afkd_plugins_reports_a_broken_manifest_and_exits_1() {
         "the verb names itself: {err}"
     );
     assert!(
-        err.contains(&manifest_path(dir.path(), "zed").display().to_string()),
+        err.contains(
+            &manifest_path(dir.path(), "@local/zed")
+                .display()
+                .to_string()
+        ),
         "the fault locates at the manifest: {err}"
     );
     assert!(err.lines().count() == 1, "one line per fault: {err}");
+}
+
+#[test]
+fn a_manifest_outside_every_scope_is_a_named_fault_until_it_is_installed_again() {
+    // A manifest directly at `plugins/notes/` is no plugin: it has no row, no verb acts on it,
+    // and every surface names it with the one recovery, which is then carried out.
+    let dir = dir_with_config(NEUTRAL);
+    install(dir.path(), "@local/linear", &manifest());
+    install(dir.path(), "notes", &conf_pack_manifest());
+    let flat = plugins_root(dir.path()).join("notes");
+    let fault = format!(
+        "{}: sits directly in `plugins/notes/`, where no plugin loads: a plugin lives at \
+         `@scope/name`, an unscoped one at `@local/name`; note the `source` this manifest \
+         records, delete `plugins/notes/` and install the plugin again with `afk install`",
+        manifest_path(dir.path(), "notes").display()
+    );
+
+    let (out, err, code) = run(dir.path(), &["plugins"]);
+    assert_eq!(code, Some(1), "{out}{err}");
+    assert_eq!(
+        out.lines().next(),
+        Some("afkd: 1 plugin installed"),
+        "{out}"
+    );
+    let rows: Vec<&str> = out
+        .lines()
+        .skip(2)
+        .filter_map(|line| line.split_whitespace().next())
+        .collect();
+    assert_eq!(rows, ["@local/linear"], "{out}");
+    assert_eq!(err, format!("afk plugins: {fault}\n"));
+
+    let (out, err, code) = run(dir.path(), &["validate"]);
+    assert_eq!(code, Some(1), "{out}{err}");
+    assert!(format!("{out}{err}").contains(&fault), "{out}{err}");
+
+    let before = std::fs::read(manifest_path(dir.path(), "notes")).expect("the manifest");
+    let (out, err, code) = run(dir.path(), &["update", "notes"]);
+    assert_eq!(code, Some(1), "{out}{err}");
+    assert!(
+        format!("{out}{err}").contains("no plugin named `notes` is installed"),
+        "{out}{err}"
+    );
+    let left: Vec<_> = std::fs::read_dir(&flat)
+        .expect("still there")
+        .map(|entry| entry.expect("an entry").file_name())
+        .collect();
+    assert_eq!(left, ["afkd-plugin.toml"]);
+    assert_eq!(
+        std::fs::read(manifest_path(dir.path(), "notes")).expect("the manifest"),
+        before
+    );
+
+    std::fs::remove_dir_all(&flat).expect("delete the flat directory");
+    let source = dir.path().join("afkd-notes");
+    std::fs::create_dir_all(&source).expect("mk the source tree");
+    std::fs::write(source.join("afkd-plugin.toml"), conf_pack_manifest())
+        .expect("write the source manifest");
+    let (out, err, code) = run(dir.path(), &["install", &source.display().to_string()]);
+    assert_eq!(code, Some(0), "{out}{err}");
+
+    let (out, err, code) = run(dir.path(), &["plugins"]);
+    assert_eq!(code, Some(0), "{out}{err}");
+    assert!(err.is_empty(), "no fault is left: {err}");
+    assert!(out.lines().any(|l| l.starts_with("@local/notes")), "{out}");
+    let (out, err, code) = run(dir.path(), &["validate"]);
+    assert_eq!(code, Some(0), "{out}{err}");
 }
 
 /// A proto 2 provider, `@test/echoer`, whose main kind is a **worker**: four typed

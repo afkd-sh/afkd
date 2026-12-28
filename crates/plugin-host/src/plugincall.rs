@@ -53,7 +53,7 @@ use crate::plugintrigger::{spawn_framer, Pipe, CALL, MAX_CALL_LINE};
 /// How long one call may take before afkd gives up on its child: ten minutes, so a plugin can
 /// wait out the rate limit of the service it calls inside the call. A field rather than read at
 /// the call site, so the hang tests inject a short one.
-pub(crate) const CALL_DEADLINE: Duration = Duration::from_secs(600);
+const CALL_DEADLINE: Duration = Duration::from_secs(600);
 
 /// How long a call waits to reap a child whose stdout just closed, so a crash reports its exit
 /// status. The path is already failing, so it costs nothing anyone waits on.
@@ -92,7 +92,7 @@ impl ProviderSettings {
 
     /// What a child for one of `install`'s calls is sent, `install` named under the calling
     /// run's configuration: `{}` for a provider whose manifest declares no `[config]`.
-    pub(crate) fn of(&self, install: &str) -> serde_json::Value {
+    fn of(&self, install: &str) -> serde_json::Value {
         read_lock(&self.table)
             .get(install)
             .cloned()
@@ -160,7 +160,7 @@ impl PluginCallAdapter {
 
     /// The same adapter with a shortened per-call deadline, for the hang tests.
     #[cfg(test)]
-    pub(crate) fn with_call_deadline(mut self, deadline: Duration) -> Self {
+    fn with_call_deadline(mut self, deadline: Duration) -> Self {
         self.call_deadline = deadline;
         self
     }
@@ -251,13 +251,7 @@ impl PluginCallAdapter {
         let provider = self.providers.get(install).ok_or_else(|| {
             format!("{install}.{action}: no installed plugin {install} declares actions")
         })?;
-        let (args, mut secrets) = call_args(
-            install,
-            &provider.plugin,
-            Some(&provider.schema),
-            action,
-            args,
-        )?;
+        let (args, mut secrets) = call_args(install, &provider.schema, action, args)?;
         // Masked before the child starts, so its stderr cannot show what it was sent.
         ctx.mask.extend(&secrets);
         let settings = self.settings.of(&ctx.qualified(install));
@@ -346,13 +340,7 @@ impl PluginCalls for PluginCallAdapter {
         let provider = self.providers.get(install).ok_or_else(|| {
             format!("{install}.{withable}: no installed plugin {install} declares withables")
         })?;
-        let (args, secrets) = scope_args(
-            install,
-            &provider.plugin,
-            Some(&provider.schema),
-            withable,
-            args,
-        )?;
+        let (args, secrets) = scope_args(install, &provider.schema, withable, args)?;
         ctx.mask.extend(&secrets);
         let settings = self.settings.of(&ctx.qualified(install));
         let fault = |problem: String| format!("{install}.{withable}: {problem}");

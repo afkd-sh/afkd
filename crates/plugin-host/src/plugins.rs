@@ -1,9 +1,9 @@
 //! The installed-plugin tier: what is under `<config dir>/plugins`, read as data. One
 //! directory per plugin, each with a [`MANIFEST_FILENAME`] declaring who it is, its shape and,
 //! for a provider, its kinds, actions and withables, read by [`afkd_lang::manifest`]. A
-//! provider's kinds register as `<install>.<kind>`. An unscoped plugin lives under `@local`;
-//! a flat `plugins/inbox/` loads too, and a config names it `@local/inbox`. The manifest is
-//! read, never run, so `validate` and `doctor` never spawn a stranger's binary; the one write is
+//! plugin lives at `@scope/name`, an unscoped one at `@local/name`, and that path is its install
+//! name; a provider's kinds register as `<install>.<kind>`. The manifest is read, never run, so
+//! `validate` and `doctor` never spawn a stranger's binary; the one write is
 //! [`crate::install`]'s rewrite of the `source` span in staging. [`Plugins::load_from`] is
 //! pure over a path; [`PluginsRoot::installed`] resolves the real root, and the root of the
 //! state directories every plugin's children are handed ([`ensure_state_dir`]).
@@ -21,7 +21,7 @@ use afkd_lang::{ConfigError, PluginShape};
 pub const PROTO_V2: u32 = 2;
 
 /// Whether this build speaks plugin protocol `proto`.
-pub(crate) fn speaks(proto: u32) -> bool {
+fn speaks(proto: u32) -> bool {
     proto == PROTO_V2
 }
 
@@ -67,7 +67,7 @@ struct SourceOnly {
 /// The `source` a manifest at `manifest_path` records, read for that line alone: every other
 /// field may be one this afkd refuses. `None` for a file that cannot be read, is not TOML, or
 /// records no `source` or a blank one.
-pub(crate) fn recorded_source(manifest_path: &Path) -> Option<String> {
+fn recorded_source(manifest_path: &Path) -> Option<String> {
     let text = std::fs::read_to_string(manifest_path).ok()?;
     let SourceOnly { source } = toml::from_str(&text).ok()?;
     (!source.trim().is_empty()).then_some(source)
@@ -97,8 +97,6 @@ pub struct PluginKind {
 /// A provider whose actions code may call or whose withables it may enter.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ActionProvider {
-    /// The plugin as its manifest names it.
-    pub(crate) plugin: String,
     /// Its install name, `@acme/kanban`, what code calls it by and its stderr's tag.
     pub(crate) install: String,
     /// The program to spawn, resolved against the plugin's directory.
@@ -174,10 +172,10 @@ pub struct InstalledPlugin {
     pub state_dir: Option<PathBuf>,
 }
 
-/// A plugin whose directory holds a manifest this afkd refuses: installed, but loaded as
-/// nothing. `afk plugins` lists it and `afk update` restores it.
+/// A plugin whose `@scope/name` directory holds a manifest this afkd refuses: installed, but
+/// loaded as nothing. `afk plugins` lists it and `afk update` restores it.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RefusedPlugin {
+pub(crate) struct RefusedPlugin {
     /// The path it lives at under the plugins root, as a loaded plugin's name is.
     pub(crate) name: String,
     /// The plugin's directory.
@@ -207,7 +205,8 @@ impl Plugins {
     /// is skipped in silence. An `@`-named directory is a scope, walked one level deep, its
     /// names held to [`is_plugin_name`]; a plugin's name is the path it lives at, composed
     /// here since only the walk knows the scope. A manifest refused at a usable name is also
-    /// recorded as a [`RefusedPlugin`], beside its fault.
+    /// recorded as a refused plugin, beside its fault. A manifest directly in any other
+    /// directory is a fault alone: it is not read, and no plugin is there.
     #[must_use]
     pub fn load_from(root: &Path) -> (Self, Vec<ConfigError>) {
         let mut plugins = Self::default();
@@ -220,18 +219,16 @@ impl Plugins {
                 continue;
             }
             let manifest_path = dir.join(MANIFEST_FILENAME);
-            if !manifest_path.is_file() {
-                continue;
-            }
-            match plugins.load_one(&dir, &manifest_path, &leaf) {
-                Ok(()) => {}
-                Err(problem) => {
-                    plugins.refuse(&dir, &manifest_path, leaf);
-                    faults.push(ConfigError::PluginManifest {
-                        path: manifest_path,
-                        problem,
-                    });
-                }
+            if manifest_path.is_file() {
+                faults.push(ConfigError::PluginManifest {
+                    path: manifest_path,
+                    problem: format!(
+                        "sits directly in `plugins/{leaf}/`, where no plugin loads: a plugin \
+                         lives at `@scope/name`, an unscoped one at `@local/name`; note the \
+                         `source` this manifest records, delete `plugins/{leaf}/` and install \
+                         the plugin again with `afk install`"
+                    ),
+                });
             }
         }
         (plugins, faults)
@@ -290,10 +287,10 @@ impl Plugins {
         });
     }
 
-    /// Loads the one manifest at `manifest_path` under the `expected` name, or returns the
-    /// problem refusing it. Kinds register as `<install>.<kind>`, so two plugins may share a
-    /// leaf.
-    fn load_one(&mut self, dir: &Path, manifest_path: &Path, expected: &str) -> Result<(), String> {
+    /// Loads the one manifest at `manifest_path` under the install name `install`, or returns
+    /// the problem refusing it. Kinds register as `<install>.<kind>`, so two plugins may share
+    /// a leaf.
+    fn load_one(&mut self, dir: &Path, manifest_path: &Path, install: &str) -> Result<(), String> {
         let text = std::fs::read_to_string(manifest_path)
             .map_err(|err| format!("could not be read: {err}"))?;
         // `toml`'s and serde's complaints already carry the span or field, so they are only
@@ -305,14 +302,11 @@ impl Plugins {
         }
         // The name is the path the plugin lives at, which `uninstall` and `update` take; only
         // `@local` allows an unscoped name.
-        if !same_plugin(expected, &manifest.name) {
+        if install_name(&manifest.name) != install {
             return Err(format!(
-                "declares name `{}`, but it lives at `{expected}` under the plugins root",
+                "declares name `{}`, but it lives at `{install}` under the plugins root",
                 manifest.name
             ));
-        }
-        if manifest.name.trim().is_empty() {
-            return Err("declares an empty `name`".to_owned());
         }
         // A conf pack's payload is config fragments, so an `exec` contradicts it; the other two
         // shapes are an executable.
@@ -337,28 +331,26 @@ impl Plugins {
             (_, Some(exec)) => Some(dir.join(exec)),
         };
 
-        let install = install_name(expected);
-        let read = afkd_lang::manifest::read(&text, &install, manifest.shape)?;
+        let read = afkd_lang::manifest::read(&text, install, manifest.shape)?;
         if let (PluginShape::Provider, Some(exec)) = (manifest.shape, exec.as_ref()) {
             let schema = Arc::new(read.schema.clone());
             for (kind, decl) in &schema.triggers {
                 self.triggers.insert(
                     format!("{install}.{kind}"),
-                    PluginKind::of(expected, kind, exec, decl, &schema, false),
+                    PluginKind::of(install, kind, exec, decl, &schema, false),
                 );
             }
             for (kind, decl) in &schema.workers {
                 self.workers.insert(
                     format!("{install}.{kind}"),
-                    PluginKind::of(expected, kind, exec, decl, &schema, true),
+                    PluginKind::of(install, kind, exec, decl, &schema, true),
                 );
             }
             if !(schema.actions.is_empty() && schema.withables.is_empty()) {
                 self.actions.insert(
-                    install.clone(),
+                    install.to_owned(),
                     ActionProvider {
-                        plugin: expected.to_owned(),
-                        install: install.clone(),
+                        install: install.to_owned(),
                         exec: exec.clone(),
                         proto: PROTO_V2,
                         schema,
@@ -371,7 +363,7 @@ impl Plugins {
         // so a refused plugin supplies no skills.
         let skills = skills_in(&dir.join(SKILLS_SUBDIR));
         self.installed.push(InstalledPlugin {
-            name: expected.to_owned(),
+            name: install.to_owned(),
             version: manifest.version,
             proto: manifest.proto,
             shape: manifest.shape,
@@ -386,20 +378,20 @@ impl Plugins {
         Ok(())
     }
 
-    /// This set with every plugin's state directory under `root`, at its install name, stamped
+    /// This set with every plugin's state directory, `root` joined with its install name, stamped
     /// on each of its kinds, its action provider and its listing: what a child of it is
     /// handed. [`Plugins::load_from`] stamps none, so the install verbs, `validate` and
     /// `doctor` never need afkd's state directory.
     #[must_use]
     pub fn with_state_root(mut self, root: &Path) -> Self {
         for plugin in &mut self.installed {
-            plugin.state_dir = Some(state_dir_under(root, &plugin.name));
+            plugin.state_dir = Some(root.join(&plugin.name));
         }
         for kind in self.triggers.values_mut().chain(self.workers.values_mut()) {
-            kind.state_dir = Some(state_dir_under(root, &kind.plugin));
+            kind.state_dir = Some(root.join(&kind.plugin));
         }
         for provider in self.actions.values_mut() {
-            provider.state_dir = Some(state_dir_under(root, &provider.plugin));
+            provider.state_dir = Some(root.join(&provider.install));
         }
         self
     }
@@ -423,23 +415,20 @@ impl Plugins {
 
     /// The installed plugins, in discovery (sorted-directory) order.
     #[must_use]
-    pub fn installed(&self) -> &[InstalledPlugin] {
+    pub(crate) fn installed(&self) -> &[InstalledPlugin] {
         &self.installed
     }
 
     /// The plugins whose manifest was refused, in discovery order.
     #[must_use]
-    pub fn refused(&self) -> &[RefusedPlugin] {
+    pub(crate) fn refused(&self) -> &[RefusedPlugin] {
         &self.refused
     }
 
-    /// The installed plugin a config names `install`, so a flat `webui/` answers to
-    /// `@local/webui`.
+    /// The installed plugin whose install name, what a config imports it by, is `install`.
     #[must_use]
     pub fn installed_by_install_name(&self, install: &str) -> Option<&InstalledPlugin> {
-        self.installed
-            .iter()
-            .find(|p| install_name(&p.name) == install)
+        self.installed.iter().find(|p| p.name == install)
     }
 
     /// Each plugin's name and its `skills` directory, present or not.
@@ -463,12 +452,12 @@ impl Plugins {
             .collect()
     }
 
-    /// Every installed plugin as the language names it, a flat one as `@local/<name>`.
+    /// Every installed plugin as the language sees it: its install name, directory and shape.
     pub(crate) fn lang_installed(&self) -> Vec<afkd_lang::InstalledPlugin> {
         self.installed
             .iter()
             .map(|p| afkd_lang::InstalledPlugin {
-                name: install_name(&p.name),
+                name: p.name.clone(),
                 dir: p.dir.clone(),
                 shape: p.shape,
             })
@@ -479,7 +468,7 @@ impl Plugins {
     pub(crate) fn lang_schemas(&self) -> BTreeMap<String, afkd_lang::PluginSchema> {
         self.installed
             .iter()
-            .map(|p| (install_name(&p.name), p.schema.clone()))
+            .map(|p| (p.name.clone(), p.schema.clone()))
             .collect()
     }
 
@@ -493,7 +482,7 @@ impl Plugins {
         self.triggers.retain(|_, kind| !replaced(&kind.plugin));
         self.workers.retain(|_, kind| !replaced(&kind.plugin));
         self.actions
-            .retain(|_, provider| !replaced(&provider.plugin));
+            .retain(|_, provider| !replaced(&provider.install));
         for plugin in staged.installed {
             // In its namesake's place, so the set keeps discovery order.
             match self.installed.iter_mut().find(|p| p.name == plugin.name) {
@@ -508,7 +497,7 @@ impl Plugins {
     }
 
     /// Whether nothing is installed: no plugin loaded and none refused.
-    pub(crate) fn is_empty(&self) -> bool {
+    fn is_empty(&self) -> bool {
         self.installed.is_empty() && self.refused.is_empty()
     }
 }
@@ -568,16 +557,10 @@ pub(crate) fn installed_state_root() -> Option<PathBuf> {
     afkd_wire::paths::state_dir().map(|dir| dir.join(afkd_wire::paths::PLUGIN_STATE_LEAF))
 }
 
-/// Plugin `plugin`'s state directory under `root`, at its install name, so a flat `inbox` is
-/// `@local/inbox`.
-pub(crate) fn state_dir_under(root: &Path, plugin: &str) -> PathBuf {
-    root.join(install_name(plugin))
-}
-
 /// Makes the state directory `dir` a child is about to be handed, with every parent it lacks,
-/// and holds it to `0700`, on every start, so a plugin placed by hand or before afkd made
-/// these gets one too. A path there that is not a directory, a symlink included, is refused
-/// rather than followed into a confined child's grant. Returns the directory.
+/// and holds it to `0700`, on every start, so a plugin placed by hand gets one too. A path
+/// there that is not a directory, a symlink included, is refused rather than followed into a
+/// confined child's grant. Returns the directory.
 ///
 /// # Errors
 ///
@@ -673,14 +656,8 @@ pub(crate) fn install_name(name: &str) -> String {
     }
 }
 
-/// Whether a manifest declaring `manifest_name` may live at `installed`: its own name or its
-/// [`install_name`]. Shared by discovery and `update`, so they agree.
-pub(crate) fn same_plugin(installed: &str, manifest_name: &str) -> bool {
-    manifest_name == installed || install_name(manifest_name) == installed
-}
-
-/// Whether `name` is a usable plugin name, `name` or `@scope/leaf`: exactly what a one- or
-/// two-level tree can spell. `@a/b/c` leaves the leaf holding a separator, refused.
+/// Whether `name` is a usable plugin name, a bare `name`, which installs under `@local`, or
+/// `@scope/leaf`. `@a/b/c` leaves the leaf holding a separator, refused.
 pub(crate) fn is_plugin_name(name: &str) -> bool {
     match name.split_once('/') {
         // A bare `@word` is a scope with no plugin in it.
@@ -737,7 +714,7 @@ fn file_name_of(path: &Path) -> String {
 
 /// Folds a multi-line complaint onto one line: `toml`'s three-line rendering loses its caret
 /// rule.
-pub(crate) fn one_line(problem: &str) -> String {
+fn one_line(problem: &str) -> String {
     problem
         .lines()
         .map(str::trim)
@@ -780,7 +757,7 @@ fn supplies(row: &InstalledPlugin) -> String {
 
 /// Composes the `afk plugins` listing from what is installed under one root: the plugins that
 /// load and the ones that do not, merged in directory order.
-pub(crate) fn render_plugins(plugins: &Plugins, faults: &[ConfigError]) -> PluginsReport {
+fn render_plugins(plugins: &Plugins, faults: &[ConfigError]) -> PluginsReport {
     let loaded = plugins.installed().len();
     let refused = plugins.refused().len();
     let total = loaded + refused;
@@ -1121,7 +1098,7 @@ exec = "webui"
                 |root| {
                     std::fs::create_dir_all(root.join("linear.bak")).expect("dir");
                     std::fs::write(root.join("README.md"), "not a plugin").expect("file");
-                    plant(root, "linear", &linear_manifest());
+                    plant(root, "@local/linear", &linear_manifest());
                 },
                 &[("@local/linear", &[])],
             ),
@@ -1138,9 +1115,9 @@ exec = "webui"
             (
                 "a backup, a stray file and a nested SKILL.md under skills/",
                 |root| {
-                    plant(root, "linear", &linear_manifest());
-                    plant_skill(root, "linear", "triage", &skill_body("triage"));
-                    let skills = root.join("linear/skills");
+                    plant(root, "@local/linear", &linear_manifest());
+                    plant_skill(root, "@local/linear", "triage", &skill_body("triage"));
+                    let skills = root.join("@local/linear/skills");
                     std::fs::create_dir_all(skills.join("triage.bak")).expect("backup dir");
                     std::fs::write(skills.join("notes.txt"), "scratch\n").expect("stray");
                     std::fs::create_dir_all(skills.join("deep/inner")).expect("deep dir");
@@ -1195,16 +1172,39 @@ exec = "webui"
                 "declares plugin protocol {proto}; this afkd speaks plugin protocol 2"
             ))
         };
-        let no_exec = |shape: &str, dir: &str| {
+        let no_exec = |shape: &str, name: &str| {
             format!(
-                "name = \"{dir}\"\nversion = \"1.0.0\"\nproto = 2\nshape = \"{shape}\"\n\
-                 source = \"/home/u/src/afkd-{dir}\"\n"
+                "name = \"{name}\"\nversion = \"1.0.0\"\nproto = 2\nshape = \"{shape}\"\n\
+                 source = \"/home/u/src/afkd-{name}\"\n"
+            )
+        };
+        // A manifest outside every scope is not read, so a good one and a broken one raise the
+        // same fault.
+        let outside_a_scope = || {
+            Says::Exactly(
+                "sits directly in `plugins/zed/`, where no plugin loads: a plugin lives at \
+                 `@scope/name`, an unscoped one at `@local/name`; note the `source` this \
+                 manifest records, delete `plugins/zed/` and install the plugin again with \
+                 `afk install`"
+                    .into(),
             )
         };
         let rows: Vec<(&str, &str, String, Says)> = vec![
             (
+                "a valid manifest outside a scope",
+                "zed",
+                companion_manifest().replace("name = \"webui\"", "name = \"zed\""),
+                outside_a_scope(),
+            ),
+            (
+                "a broken manifest outside a scope",
+                "zed",
+                "this is not toml at all {{{".into(),
+                outside_a_scope(),
+            ),
+            (
                 "an unparseable manifest",
-                "linear",
+                "@local/linear",
                 "name = \"linear\"\nversion = 0.3.1 broken\n".into(),
                 Says::Naming(&["parse"]),
             ),
@@ -1212,7 +1212,7 @@ exec = "webui"
             // and so is a rule `load_one` states rather than one the schema can.
             (
                 "a missing field",
-                "linear",
+                "@local/linear",
                 "name = \"linear\"\nproto = 2\nshape = \"provider\"\nsource = \"/src\"\n\
                  exec = \"afkd-linear\"\n"
                     .into(),
@@ -1222,7 +1222,7 @@ exec = "webui"
             // unknown-variant fault any misspelling gets, naming the three legal ones.
             (
                 "an unknown shape",
-                "webui",
+                "@local/webui",
                 companion_manifest().replace("shape = \"companion\"", "shape = \"front-end\""),
                 Says::Naming(&["provider", "companion", "conf-pack"]),
             ),
@@ -1230,30 +1230,20 @@ exec = "webui"
             // lifecycle vocabulary, a `[[command]]` and a companion-style `[config]` list —
             // and any other protocol this build does not speak. Both integers are named, so
             // an operator can tell "upgrade afkd" from "upgrade the plugin".
-            ("proto 1", "linear", PROTO_1.into(), protocol(1)),
+            ("proto 1", "@local/linear", PROTO_1.into(), protocol(1)),
             (
                 "proto 3",
-                "linear",
+                "@local/linear",
                 linear_manifest().replace("proto = 2", "proto = 3"),
                 protocol(3),
             ),
             (
                 "a name that is not its directory",
-                "linear-trigger",
+                "@local/linear-trigger",
                 linear_manifest(),
                 Says::Exactly(
-                    "declares name `linear`, but it lives at `linear-trigger` under the \
-                     plugins root"
-                        .into(),
-                ),
-            ),
-            (
-                "a flat manifest naming itself under @local",
-                "kanban",
-                crate::testutil::manifest_v2::kanban_fixture("@local/kanban"),
-                Says::Exactly(
-                    "declares name `@local/kanban`, but it lives at `kanban` under the \
-                     plugins root"
+                    "declares name `linear`, but it lives at `@local/linear-trigger` under \
+                     the plugins root"
                         .into(),
                 ),
             ),
@@ -1308,7 +1298,7 @@ exec = "webui"
             // is a protocol it does not speak.
             (
                 "a conf pack with an exec",
-                "notes",
+                "@local/notes",
                 format!("{}exec = \"afkd-notes\"\n", notes_pack_manifest()),
                 Says::Exactly(
                     "declares `exec`, but its shape is `conf-pack`; a conf pack ships config \
@@ -1318,7 +1308,7 @@ exec = "webui"
             ),
             (
                 "a conf pack with a kind",
-                "notes",
+                "@local/notes",
                 format!(
                     "{}\n[[kind]]\nname = \"notes\"\nrole = \"trigger\"\n",
                     notes_pack_manifest()
@@ -1333,7 +1323,7 @@ exec = "webui"
             // executable are refused without one, by afkd's own sentence.
             (
                 "a provider with no exec",
-                "linear",
+                "@local/linear",
                 no_exec("provider", "linear"),
                 Says::Exactly(
                     "declares no `exec`; a `provider` is an executable, and only a \
@@ -1343,7 +1333,7 @@ exec = "webui"
             ),
             (
                 "a companion with no exec",
-                "webui",
+                "@local/webui",
                 no_exec("companion", "webui"),
                 Says::Exactly(
                     "declares no `exec`; a `companion` is an executable, and only a \
@@ -1354,7 +1344,7 @@ exec = "webui"
             // A blank `exec` is a typo, not an absent field.
             (
                 "a blank exec",
-                "linear",
+                "@local/linear",
                 linear_manifest().replace("exec = \"afkd-linear\"", "exec = \"   \""),
                 Says::Exactly("declares an empty `exec`".into()),
             ),
@@ -1379,7 +1369,7 @@ exec = "webui"
                 tmp.path().join(dir).join(MANIFEST_FILENAME),
                 "{label}"
             );
-            // Refused, so nothing loads, though the plugin is still recorded as installed.
+            // Refused, so nothing loads.
             assert_eq!(
                 plugins.installed(),
                 [] as [InstalledPlugin; 0],
@@ -1491,7 +1481,7 @@ settings = ["port"]
     }
 
     #[test]
-    fn an_unscoped_manifest_lives_under_local_and_a_flat_one_still_loads() {
+    fn an_unscoped_manifest_lives_under_local_and_a_flat_one_is_no_plugin() {
         let tmp = tempfile::tempdir().expect("tempdir");
         // Where `afk install` puts an unscoped plugin: the manifest keeps its bare name.
         plant(
@@ -1499,11 +1489,16 @@ settings = ["port"]
             "@local/kanban",
             &crate::testutil::manifest_v2::kanban_fixture("kanban"),
         );
-        // A flat plugin, placed straight under the plugins root.
+        // A manifest placed straight under the plugins root.
         plant(tmp.path(), "webui", &companion_manifest());
         let (plugins, faults) = load(tmp.path());
-        assert!(faults.is_empty(), "{faults:?}");
-        assert_eq!(names(&plugins), ["@local/kanban", "webui"]);
+        assert_eq!(faults.len(), 1, "{faults:?}");
+        assert_eq!(
+            fault_path(&faults[0]),
+            tmp.path().join("webui").join(MANIFEST_FILENAME)
+        );
+        assert_eq!(names(&plugins), ["@local/kanban"]);
+        assert_eq!(plugins.refused(), [] as [RefusedPlugin; 0]);
         assert_eq!(
             plugins
                 .trigger("@local/kanban.card")
@@ -1515,32 +1510,20 @@ settings = ["port"]
             .into_iter()
             .map(|p| p.name)
             .collect();
-        assert_eq!(lang, ["@local/kanban", "@local/webui"]);
-        // …and every name `lang_installed` gives resolves back through the install-name
-        // lookup, the flat directory included.
-        for install in &lang {
-            assert!(
-                plugins.installed_by_install_name(install).is_some(),
-                "{install} resolves"
-            );
-        }
-        assert_eq!(
-            plugins
-                .installed_by_install_name("@local/webui")
-                .map(|p| p.name.as_str()),
-            Some("webui")
-        );
+        assert_eq!(lang, ["@local/kanban"]);
         assert_eq!(
             plugins
                 .installed_by_install_name("@local/kanban")
                 .map(|p| p.name.as_str()),
             Some("@local/kanban")
         );
-        assert!(plugins.installed_by_install_name("webui").is_none());
+        for name in ["kanban", "webui", "@local/webui"] {
+            assert!(plugins.installed_by_install_name(name).is_none(), "{name}");
+        }
         // Every plugin has a schema for a config's checker.
         assert_eq!(
             plugins.lang_schemas().keys().collect::<Vec<_>>(),
-            ["@local/kanban", "@local/webui"]
+            ["@local/kanban"]
         );
     }
 
@@ -1584,28 +1567,13 @@ settings = ["port"]
     }
 
     #[test]
-    fn a_manifest_may_live_at_its_name_or_its_install_name() {
+    fn an_unscoped_name_installs_under_local() {
         for (name, installed) in [
             ("inbox", "@local/inbox"),
             ("@acme/inbox", "@acme/inbox"),
             ("@local/inbox", "@local/inbox"),
         ] {
             assert_eq!(install_name(name), installed);
-        }
-        for (installed, manifest, same) in [
-            ("x", "x", true),
-            ("@local/x", "x", true),
-            ("@acme/x", "@acme/x", true),
-            ("x", "@local/x", false),
-            ("@acme/x", "x", false),
-            ("@local/x", "@acme/x", false),
-            ("x", "y", false),
-        ] {
-            assert_eq!(
-                same_plugin(installed, manifest),
-                same,
-                "manifest `{manifest}` at `{installed}`"
-            );
         }
     }
 
@@ -1681,10 +1649,14 @@ settings = ["port"]
         // Collect-all, not first-fault: an operator fixes three manifests in one pass, and
         // a good plugin beside three broken ones still resolves its kind.
         let tmp = tempfile::tempdir().expect("tempdir");
-        plant(tmp.path(), "aa_broken", "this is not toml at all {{{");
         plant(
             tmp.path(),
-            "bb_skewed",
+            "@local/aa_broken",
+            "this is not toml at all {{{",
+        );
+        plant(
+            tmp.path(),
+            "@local/bb_skewed",
             &linear_manifest()
                 .replacen("name = \"linear\"", "name = \"bb_skewed\"", 1)
                 .replace("proto = 2", "proto = 9"),
@@ -1693,12 +1665,12 @@ settings = ["port"]
         // service has.
         plant(
             tmp.path(),
-            "cc_reserved",
+            "@local/cc_reserved",
             &linear_manifest()
                 .replacen("name = \"linear\"", "name = \"cc_reserved\"", 1)
                 .replace("name = \"api_key\"", "name = \"work_dir\""),
         );
-        plant(tmp.path(), "linear", &linear_manifest());
+        plant(tmp.path(), "@local/linear", &linear_manifest());
         let (plugins, faults) = load(tmp.path());
         assert_eq!(faults.len(), 3, "{faults:?}");
         assert!(plugins.trigger("@local/linear.linear").is_some());
@@ -1731,12 +1703,15 @@ settings = ["port"]
         assert_eq!(
             refused,
             [
-                ("aa_broken", None),
-                ("bb_skewed", source),
-                ("cc_reserved", source)
+                ("@local/aa_broken", None),
+                ("@local/bb_skewed", source),
+                ("@local/cc_reserved", source)
             ]
         );
-        assert_eq!(plugins.refused()[0].dir, tmp.path().join("aa_broken"));
+        assert_eq!(
+            plugins.refused()[0].dir,
+            tmp.path().join("@local/aa_broken")
+        );
     }
 
     #[test]
@@ -1764,14 +1739,19 @@ settings = ["port"]
     #[test]
     fn no_source_is_recorded_by_garbage_a_missing_key_a_blank_one_or_no_file() {
         let tmp = tempfile::tempdir().expect("tempdir");
-        plant(tmp.path(), "garbage", "this is not toml at all {{{");
+        plant(tmp.path(), "@local/garbage", "this is not toml at all {{{");
         plant(
             tmp.path(),
-            "keyless",
+            "@local/keyless",
             "name = \"keyless\"\nversion = \"1\"\n",
         );
-        plant(tmp.path(), "blank", "source = \"  \"\n");
-        for dir in ["garbage", "keyless", "blank", "absent"] {
+        plant(tmp.path(), "@local/blank", "source = \"  \"\n");
+        for dir in [
+            "@local/garbage",
+            "@local/keyless",
+            "@local/blank",
+            "@local/absent",
+        ] {
             let path = tmp.path().join(dir).join(MANIFEST_FILENAME);
             assert_eq!(recorded_source(&path), None, "{dir}");
         }
@@ -1791,7 +1771,7 @@ settings = ["port"]
         );
         plant(
             tmp.path(),
-            "linear",
+            "@local/linear",
             &format!(
                 "{manifest}\n[[trigger]]\nkind = \"linear-pr\"\nsettings = [\"repo\"]\n\
                  \n[[command]]\nverb = \"comment\"\n"
@@ -1817,18 +1797,18 @@ settings = ["port"]
         let tmp = tempfile::tempdir().expect("tempdir");
         plant(
             tmp.path(),
-            "webui",
+            "@local/webui",
             companion_manifest()
                 .split("\n[config]")
                 .next()
                 .expect("the header half"),
         );
-        plant(tmp.path(), "linear", &linear_manifest());
-        plant(tmp.path(), "notes", &notes_pack_manifest());
+        plant(tmp.path(), "@local/linear", &linear_manifest());
+        plant(tmp.path(), "@local/notes", &notes_pack_manifest());
         // The fragments a pack actually ships, beside the manifest: they are data, and
         // discovery neither reads nor validates them.
         std::fs::write(
-            tmp.path().join("notes").join("20_services.afk"),
+            tmp.path().join("@local/notes/20_services.afk"),
             "import \"afkd\"; import \"svc:manual\"\n\nminutes :: service(manual) {\n  description \"会議ノート\"\n\n  \
              on_run proc(run: afkd.Run) {\n    $ true\n  }\n}\n",
         )
@@ -1854,7 +1834,10 @@ settings = ["port"]
             .installed_by_install_name("@local/webui")
             .expect("the table-less companion loads");
         assert_eq!(webui.shape.to_string(), "companion");
-        assert_eq!(webui.exec.as_ref(), Some(&tmp.path().join("webui/webui")));
+        assert_eq!(
+            webui.exec.as_ref(),
+            Some(&tmp.path().join("@local/webui/webui"))
+        );
         assert!(webui.schema.config.is_none(), "{:?}", webui.schema.config);
         let notes = plugins
             .installed_by_install_name("@local/notes")
@@ -1869,17 +1852,22 @@ settings = ["port"]
         // companion and a conf-pack each supply one, and a conf-pack — the shape with no
         // executable at all — is the case that proves it.
         let tmp = tempfile::tempdir().expect("tempdir");
-        plant(tmp.path(), "linear", &linear_manifest());
-        plant_skill(tmp.path(), "linear", "triage", &skill_body("triage"));
+        plant(tmp.path(), "@local/linear", &linear_manifest());
+        plant_skill(tmp.path(), "@local/linear", "triage", &skill_body("triage"));
         // Two skills under one plugin, planted out of order, to pin the sort.
         plant_skill(
             tmp.path(),
-            "linear",
+            "@local/linear",
             "board-tour",
             &skill_body("board-tour"),
         );
-        plant(tmp.path(), "webui", &companion_manifest());
-        plant_skill(tmp.path(), "webui", "page-tour", &skill_body("page-tour"));
+        plant(tmp.path(), "@local/webui", &companion_manifest());
+        plant_skill(
+            tmp.path(),
+            "@local/webui",
+            "page-tour",
+            &skill_body("page-tour"),
+        );
         plant(
             tmp.path(),
             "@testplugs/webui",
@@ -1893,14 +1881,19 @@ settings = ["port"]
         );
         plant(
             tmp.path(),
-            "recipes",
+            "@local/recipes",
             &notes_pack_manifest().replace("name = \"notes\"", "name = \"recipes\""),
         );
-        plant_skill(tmp.path(), "recipes", "notes-format", &skill_body("notes"));
+        plant_skill(
+            tmp.path(),
+            "@local/recipes",
+            "notes-format",
+            &skill_body("notes"),
+        );
         // The common case: a plugin with no `skills` directory at all.
         plant(
             tmp.path(),
-            "plain",
+            "@local/plain",
             &companion_manifest().replace("webui", "plain"),
         );
 
@@ -1919,32 +1912,30 @@ settings = ["port"]
         assert_eq!(skills_of("recipes"), ["notes-format"]);
         assert_eq!(skills_of("plain"), [] as [String; 0]);
 
-        // The config-facing names: the plugin's own name, then the skill's — so the two
-        // `webui`s (one scoped, one not) shipping a `triage` each are two distinct names
-        // rather than a silent coin flip.
+        // The config-facing names: the plugin's install name, then the skill's — so the two
+        // `webui`s, in different scopes, are two distinct names rather than a silent coin
+        // flip.
         assert_eq!(
             plugins.skill_names(),
             [
+                "@local/linear/board-tour",
+                "@local/linear/triage",
+                "@local/recipes/notes-format",
+                "@local/webui/page-tour",
                 "@testplugs/webui/triage",
-                "linear/board-tour",
-                "linear/triage",
-                "recipes/notes-format",
-                "webui/page-tour",
             ]
         );
         // One root per installed plugin, whether or not it carries skills: `plain`
         // contributes a directory that simply never exists.
+        let root = |name: &str| (name.to_owned(), tmp.path().join(name).join("skills"));
         assert_eq!(
             plugins.skill_roots(),
             [
-                (
-                    "@testplugs/webui".to_owned(),
-                    tmp.path().join("@testplugs/webui/skills")
-                ),
-                ("linear".to_owned(), tmp.path().join("linear/skills")),
-                ("plain".to_owned(), tmp.path().join("plain/skills")),
-                ("recipes".to_owned(), tmp.path().join("recipes/skills")),
-                ("webui".to_owned(), tmp.path().join("webui/skills")),
+                root("@local/linear"),
+                root("@local/plain"),
+                root("@local/recipes"),
+                root("@local/webui"),
+                root("@testplugs/webui"),
             ]
         );
     }
@@ -1969,14 +1960,14 @@ homepage = "https://example.com/afkd-notes"
     fn the_listing_renders_realistic_rows() {
         // The adversarial fixture: CJK cells (two terminal cells per glyph) in a skill name
         // and a source path — a plugin's leaf is an ASCII identifier, so its NAME cell
-        // cannot carry them — a 40-column name, a plugin supplying nothing at all, a
+        // cannot carry them — a 40-column leaf, a plugin supplying nothing at all, a
         // multi-kind row, a row mixing kinds with a skill, and a conf-pack whose only
         // supply is skills. Padding by `len()` rather than by terminal cells shears every
         // column right of the CJK cells — which a `foo`/`bar` fixture would never catch.
         let tmp = tempfile::tempdir().expect("tempdir");
         plant(
             tmp.path(),
-            "media",
+            "@local/media",
             &linear_manifest()
                 .replacen("name = \"linear\"", "name = \"media\"", 1)
                 .replace(
@@ -1986,30 +1977,41 @@ homepage = "https://example.com/afkd-notes"
         );
         let long = "afkd_plugin_with_a_very_long_name_here_x";
         assert_eq!(long.len(), 40);
+        let long_install = install_name(long);
         plant(
             tmp.path(),
-            long,
+            &long_install,
             &linear_manifest().replacen("name = \"linear\"", &format!("name = \"{long}\""), 1),
         );
         plant(
             tmp.path(),
-            "web",
+            "@local/web",
             "name = \"web\"\nversion = \"1.0.0\"\nproto = 2\nshape = \"companion\"\n\
              source = \"/home/u/src/afkd-web\"\nexec = \"afkd-web\"\n",
         );
         // A skill beside the kinds, on the row whose glyphs are two cells wide: the cell
         // is one string, so a mis-measured skill shears the SOURCE column after it.
-        plant_skill(tmp.path(), "media", "媒体-tour", &skill_body("媒体-tour"));
-        // A conf-pack ships no executable and no kind, so skills are its whole supply —
-        // the shape that proves the column is not provider-only.
-        plant(tmp.path(), "notes", &notes_pack_manifest());
         plant_skill(
             tmp.path(),
-            "notes",
+            "@local/media",
+            "媒体-tour",
+            &skill_body("媒体-tour"),
+        );
+        // A conf-pack ships no executable and no kind, so skills are its whole supply —
+        // the shape that proves the column is not provider-only.
+        plant(tmp.path(), "@local/notes", &notes_pack_manifest());
+        plant_skill(
+            tmp.path(),
+            "@local/notes",
             "notes-format",
             &skill_body("notes-format"),
         );
-        plant_skill(tmp.path(), "notes", "board-tour", &skill_body("board-tour"));
+        plant_skill(
+            tmp.path(),
+            "@local/notes",
+            "board-tour",
+            &skill_body("board-tour"),
+        );
 
         let (plugins, faults) = load(tmp.path());
         assert!(faults.is_empty(), "{faults:?}");
@@ -2043,7 +2045,7 @@ homepage = "https://example.com/afkd-notes"
         );
         let rows: [[&str; 5]; 4] = [
             [
-                long,
+                &long_install,
                 "0.3.1",
                 "provider",
                 "service afkd_plugin_with_a_very_long_name_here_x, \
@@ -2051,21 +2053,21 @@ homepage = "https://example.com/afkd-notes"
                 "https://github.com/example/afkd-linear",
             ],
             [
-                "media",
+                "@local/media",
                 "0.3.1",
                 "provider",
                 "service media, agent media.bot, skill 媒体-tour",
                 "/home/u/src/媒体-linear",
             ],
             [
-                "notes",
+                "@local/notes",
                 "1.2.0",
                 "conf-pack",
                 "skill board-tour, skill notes-format",
                 "https://github.com/example/afkd-notes",
             ],
             [
-                "web",
+                "@local/web",
                 "1.0.0",
                 "companion",
                 NO_SUPPLIES,
@@ -2107,19 +2109,19 @@ homepage = "https://example.com/afkd-notes"
         let tmp = tempfile::tempdir().expect("tempdir");
         plant(
             tmp.path(),
-            "alpha",
+            "@local/alpha",
             &linear_manifest().replacen("name = \"linear\"", "name = \"alpha\"", 1),
         );
         // Refused for the setting type `string`, which the manifest does not accept (it is
         // `str`), between the two others.
         plant(
             tmp.path(),
-            "mid",
+            "@local/mid",
             &linear_manifest()
                 .replacen("name = \"linear\"", "name = \"mid\"", 1)
                 .replacen("type = \"str\"", "type = \"string\"", 1),
         );
-        plant(tmp.path(), "zed", "this is not toml at all {{{");
+        plant(tmp.path(), "@local/zed", "this is not toml at all {{{");
 
         let (plugins, faults) = load(tmp.path());
         assert_eq!(faults.len(), 2, "{faults:?}");
@@ -2129,18 +2131,18 @@ homepage = "https://example.com/afkd-notes"
             .iter()
             .map(|line| line.split_whitespace().collect())
             .collect();
-        assert_eq!(cells[0][..3], ["alpha", "0.3.1", "provider"]);
+        assert_eq!(cells[0][..3], ["@local/alpha", "0.3.1", "provider"]);
         assert_eq!(
             cells[1],
             [
-                "mid",
+                "@local/mid",
                 "—",
                 "—",
                 "—",
                 "https://github.com/example/afkd-linear"
             ]
         );
-        assert_eq!(cells[2], ["zed", "—", "—", "—", "—"]);
+        assert_eq!(cells[2], ["@local/zed", "—", "—", "—", "—"]);
         assert_eq!(cells.len(), 3, "{:?}", report.lines);
         // The faults are the ones loading made, one per refused manifest.
         assert_eq!(report.faults.len(), 2);
@@ -2245,7 +2247,7 @@ homepage = "https://example.com/afkd-notes"
         );
         plant(
             tmp.path(),
-            "inbox",
+            "@local/inbox",
             &linear_manifest().replacen("name = \"linear\"", "name = \"inbox\"", 1),
         );
         let (plain, faults) = load(tmp.path());
@@ -2253,8 +2255,7 @@ homepage = "https://example.com/afkd-notes"
         let root = tmp.path().join("plugin-state — 状態");
         let stamped = plain.clone().with_state_root(&root);
 
-        // Every entry of a plugin is stamped with its one directory, the flat plugin's under
-        // `@local`; a plain load stamps none.
+        // Every entry of a plugin is stamped with its one directory; a plain load stamps none.
         for (plugins, kanban, inbox) in [
             (&plain, None, None),
             (

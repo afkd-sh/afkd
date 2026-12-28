@@ -53,21 +53,18 @@ use crate::pluginworker::clipped;
 /// the claim, neither a path.
 pub(crate) const MAX_KEY: usize = 256;
 
-/// The `args` object of a `call` request for `action` of `plugin`, installed as `install`,
+/// The `args` object of a `call` request for `action` of the plugin installed as `install`,
 /// with the secrets it holds. `Err` is a config fault: an undeclared action, or arguments that
 /// do not [`bind`].
 pub(crate) fn call_args(
     install: &str,
-    plugin: &str,
-    schema: Option<&PluginSchema>,
+    schema: &PluginSchema,
     action: &str,
     args: Vec<(Option<String>, Value)>,
 ) -> Result<Bound, String> {
-    let declared = schema
-        .and_then(|schema| schema.actions.get(action))
-        .ok_or_else(|| {
-            format!("{install}.{action}: plugin `{plugin}` declares no action {action}")
-        })?;
+    let declared = schema.actions.get(action).ok_or_else(|| {
+        format!("{install}.{action}: plugin `{install}` declares no action {action}")
+    })?;
     bind(install, action, declared, args)
 }
 
@@ -95,16 +92,13 @@ pub(crate) struct ScopeRequest<'a> {
 /// action's.
 pub(crate) fn scope_args(
     install: &str,
-    plugin: &str,
-    schema: Option<&PluginSchema>,
+    schema: &PluginSchema,
     withable: &str,
     args: Vec<(Option<String>, Value)>,
 ) -> Result<Bound, String> {
-    let declared = schema
-        .and_then(|schema| schema.withables.get(withable))
-        .ok_or_else(|| {
-            format!("{install}.{withable}: plugin `{plugin}` declares no withable {withable}")
-        })?;
+    let declared = schema.withables.get(withable).ok_or_else(|| {
+        format!("{install}.{withable}: plugin `{install}` declares no withable {withable}")
+    })?;
     bind(install, withable, declared, args)
 }
 
@@ -138,7 +132,7 @@ impl std::fmt::Debug for CallReply {
 
 /// A call's `args` object, bound against its manifest, and the text of each plugin struct's
 /// `secret` field the arguments hold.
-pub(crate) type Bound = (serde_json::Map<String, serde_json::Value>, Secrets);
+type Bound = (serde_json::Map<String, serde_json::Value>, Secrets);
 
 /// A handle a returning action made, as the plugin wrote it: the `id`, `key` and `fields` of
 /// a unit a trigger hands over.
@@ -269,7 +263,7 @@ impl<'a> Returns<'a> {
 
 /// How a call ended, as its reply tells it: whether the plugin did it, why not, and what
 /// it made.
-pub(crate) type Ended = (bool, String, Made);
+type Ended = (bool, String, Made);
 
 /// What a call of an action returning `returns` made when no reply came, or none that
 /// reads: nothing, and no handle, handles or value where the action returns them.
@@ -373,7 +367,7 @@ impl CallReply {
     }
 
     /// The call's `(ok, error)`; a refusal with no text of its own reads as a plain refusal.
-    pub(crate) fn verdict(self) -> (bool, String) {
+    fn verdict(self) -> (bool, String) {
         self.verdict_or("the plugin refused the action")
     }
 
@@ -425,7 +419,7 @@ pub(crate) fn check_key(subject: &str, field: &str, value: &str) -> Result<(), S
 
 /// `args` bound to `schema`'s parameters: the `args` object of `install.action`'s call, with
 /// the text of each plugin struct's `secret` field it holds, defaults included.
-pub(crate) fn bind(
+fn bind(
     install: &str,
     action: &str,
     schema: &CallSchema,
