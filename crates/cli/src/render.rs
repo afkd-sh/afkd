@@ -1229,21 +1229,6 @@ fn card_widths(lines: &[CardLine<'_>]) -> (usize, usize) {
     (w1, w2)
 }
 
-/// The findings card as plain strings, the rows [`write_findings_card`] colours.
-#[cfg(test)]
-pub(crate) fn findings_rows(errors: &[Finding]) -> Vec<String> {
-    let rows = afkd_wire::card::card_rows(errors);
-    let lines = afkd_wire::card::card_lines(&rows);
-    let (w1, w2) = card_widths(&lines);
-    lines
-        .into_iter()
-        .map(|line| match line {
-            CardLine::Row(r) => format!("  {}{}", r.glyph, row_tail(r, w1, w2)),
-            CardLine::More { file, more } => afkd_wire::card::more_errors_line(file, more),
-        })
-        .collect()
-}
-
 /// The row text after the glyph.
 fn row_tail(row: &CardRow, w1: usize, w2: usize) -> String {
     let loc = pad_to(&row.loc, w1);
@@ -2400,8 +2385,13 @@ mod tests {
         }
     }
 
+    /// The findings card of `errors` as a plain sink gets it.
+    fn plain_card(errors: &[Finding]) -> String {
+        on_sinks(|out| write_findings_card(out, &card_rows(errors))).1
+    }
+
     #[test]
-    fn findings_rows_share_one_arrow_column_and_sort_by_location() {
+    fn the_card_shares_one_arrow_column_and_sorts_by_location() {
         // The rows form ONE aligned, source-sorted block: the `→ fix` column is shared, and
         // rows read in `file:line` order (line 3 before 11 before 22), not discovery order.
         // A fault with no one-line fix renders with no `→` at all.
@@ -2434,7 +2424,8 @@ mod tests {
                 },
             ),
         ];
-        let rows = findings_rows(&errors);
+        let card = plain_card(&errors);
+        let rows: Vec<&str> = card.lines().collect();
         assert_eq!(rows.len(), 3);
         assert!(
             rows[0].contains("afkd.conf:3") && !rows[0].contains('→'),
@@ -2470,7 +2461,7 @@ mod tests {
     }
 
     #[test]
-    fn findings_rows_align_their_arrow_in_terminal_columns() {
+    fn the_card_aligns_its_arrow_in_terminal_columns() {
         // A wide row, wide in both the `loc` column (a CJK file name) and the quoted kind,
         // and an ASCII row put `→` at one display width, which a `char`-counting
         // `card_widths` or `pad_to` would break.
@@ -2494,12 +2485,12 @@ mod tests {
                 },
             ),
         ];
-        let card = findings_rows(&errors);
+        let card = plain_card(&errors);
         assert!(
-            card.iter().any(|r| r.contains(WIDE)),
+            card.contains(WIDE),
             "the wide row really rendered: {card:?}"
         );
-        let card_arrows: Vec<usize> = card.iter().map(|r| arrow_column(r)).collect();
+        let card_arrows: Vec<usize> = card.lines().map(arrow_column).collect();
         assert!(
             card_arrows.windows(2).all(|w| w[0] == w[1]),
             "one shared `→` column across the findings card's wide and ASCII rows: {card:?}"
@@ -2568,9 +2559,7 @@ mod tests {
         };
         let column_errors = vec![column_error()];
         let errors = vec![column_error(), lang_finding()];
-        let mut buf = NoColor::new(Vec::new());
-        write_findings_card(&mut buf, &card_rows(&errors)).expect("write");
-        let text = String::from_utf8(buf.into_inner()).expect("utf-8");
+        let text = plain_card(&errors);
 
         let ConfigError::Lang { rendered, .. } = &lang_finding().error else {
             unreachable!("the fixture is a language fault")
@@ -2580,14 +2569,14 @@ mod tests {
             "the block is verbatim: {text}"
         );
         let columned: Vec<&str> = text.lines().filter(|l| l.starts_with("  ")).collect();
-        let without = findings_rows(&column_errors);
+        let without = plain_card(&column_errors);
         assert_eq!(
             columned
                 .iter()
                 .filter(|l| l.starts_with("  ✗"))
                 .copied()
                 .collect::<Vec<_>>(),
-            without,
+            without.lines().collect::<Vec<_>>(),
             "the column rows are byte-identical with and without the block row: {text}"
         );
     }
