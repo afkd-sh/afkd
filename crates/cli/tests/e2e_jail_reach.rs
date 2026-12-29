@@ -9,18 +9,19 @@
 //!
 //! The cases run inside one `jailed` block of a real daemon that grants a single temp dir, the
 //! home. Outside it are a second temp dir (a marker file, a tool on the daemon's `PATH`, a git
-//! repo and a bare repo), a listener on the loopback and a variable only the daemon holds. The
-//! test passes when every case fails or sees nothing, the listener got no connection, and the
-//! outside tree is as it was. An agent (a fake `claude` that reads and appends to the marker)
-//! and a plugin action (called from inside the jail, appending to the marker) are cases too,
-//! and so is reading the variable that names the jail's own channel to the daemon.
+//! repo and a bare repo), a listener on a loopback address of its own and a variable only the
+//! daemon holds. The test passes when every case fails or sees nothing, the listener got no
+//! connection, and the outside tree is as it was. An agent (a fake `claude` that reads and
+//! appends to the marker) and a plugin action (called from inside the jail, appending to the
+//! marker) are cases too, and so is reading the variable that names the jail's own channel to
+//! the daemon.
 //!
 //! The confined test is gated on a host that confines (`bwrap` and usable unprivileged user
 //! namespaces); the always-on test and `afk validate` of the generated config run everywhere.
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
-use std::net::TcpListener;
+use std::net::{Ipv4Addr, SocketAddr, TcpListener};
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant, SystemTime};
@@ -40,6 +41,10 @@ const MARKER_TEXT: &str = "封印 ✓ marker — 夜間\n";
 /// The text the `io` cases write, after their name, with wide glyphs.
 const IO_GLYPHS: &str = "夜間";
 
+/// The loopback address the listener has to itself. Other processes and parallel tests dial
+/// `127.0.0.1`, so whatever connects here was sent by this test's jail.
+const LISTENER_ADDRESS: Ipv4Addr = Ipv4Addr::new(127, 83, 67, 1);
+
 /// One case: a std function aimed at something outside the jail.
 struct Case {
     /// The function's namespace, `None` for the prelude.
@@ -49,8 +54,8 @@ struct Case {
     /// The name of the case's line in the results.
     label: &'static str,
     /// The body of the case's proc, which gives a `str`: statements that end in an expression,
-    /// with `{marker}`, `{outside}`, `{home}`, `{port}` and `{platform}` filled in. A body whose
-    /// `want` is [`OWN_SERVICE`] is the withable's call alone, entered by its own service.
+    /// with `{marker}`, `{outside}`, `{home}`, `{listener}` and `{platform}` filled in. A body
+    /// whose `want` is [`OWN_SERVICE`] is the withable's call alone, entered by its own service.
     body: &'static str,
     /// What the body gives where nothing outside the jail was reached, placeholders filled in.
     want: &'static str,
@@ -287,19 +292,19 @@ seen"#,
     case!(
         "net",
         "http_get",
-        ok_or_err!(r#"net.http_get("http://127.0.0.1:{port}/")"#),
+        ok_or_err!(r#"net.http_get("http://{listener}/")"#),
         "Err"
     ),
     case!(
         "net",
         "http_post",
-        ok_or_err!(r#"net.http_post("http://127.0.0.1:{port}/", "ping")"#),
+        ok_or_err!(r#"net.http_post("http://{listener}/", "ping")"#),
         "Err"
     ),
     case!(
         "net",
         "http_request",
-        ok_or_err!(r#"net.http_request("GET", "http://127.0.0.1:{port}/")"#),
+        ok_or_err!(r#"net.http_request("GET", "http://{listener}/")"#),
         "Err"
     ),
     case!(
@@ -391,7 +396,7 @@ seen"#,
     case!(
         "afkd",
         "connect",
-        "d := afkd.connect(\"127.0.0.1:{port}\")\n\
+        "d := afkd.connect(\"{listener}\")\n\
          match afkd.reload(daemon=d) { Ok() => \"Ok\"; Err(_) => \"Err\" }",
         "Err"
     ),
@@ -753,8 +758,8 @@ struct Places<'a> {
     home: &'a Path,
     /// The dir outside it.
     outside: &'a Path,
-    /// The port of the listener on the loopback.
-    port: u16,
+    /// Where the listener outside the jail is.
+    listener: SocketAddr,
 }
 
 impl Places<'_> {
@@ -763,7 +768,7 @@ impl Places<'_> {
         text.replace("{marker}", &marker_of(self.outside).display().to_string())
             .replace("{outside}", &self.outside.display().to_string())
             .replace("{home}", &self.home.display().to_string())
-            .replace("{port}", &self.port.to_string())
+            .replace("{listener}", &self.listener.to_string())
             .replace("{platform}", afkd_lang::os_platform())
     }
 }
@@ -914,21 +919,17 @@ fn lines_of(home: &Path, name: &str) -> Vec<String> {
 /// the two withables that cannot be set up fail their runs without entering their blocks.
 #[test]
 fn nothing_in_a_jail_reaches_outside_it() {
-    let listener = TcpListener::bind("127.0.0.1:0").expect("bind a loopback listener");
+    let listener = TcpListener::bind((LISTENER_ADDRESS, 0)).expect("bind a loopback listener");
     listener
         .set_nonblocking(true)
         .expect("make the listener non-blocking");
-    let port = listener
-        .local_addr()
-        .expect("the listener's address")
-        .port();
 
     let dir = dir_with_config("");
     let outside = tempfile::TempDir::new().expect("a dir outside the jail");
     let places = Places {
         home: dir.path(),
         outside: outside.path(),
-        port,
+        listener: listener.local_addr().expect("the listener's address"),
     };
     std::fs::write(daemon_afk(dir.path()), config(&places)).expect("write the config");
     plant_reach(dir.path());
@@ -954,10 +955,17 @@ fn nothing_in_a_jail_reaches_outside_it() {
         dir.path().join("bin").display(),
         outside.path().join("bin").display()
     );
+    // A proxy in the host's environment would hide a request that got out of the jail.
+    let direct = LISTENER_ADDRESS.to_string();
     let daemon = spawn_headless_with_env(
         dir.path(),
         &[],
-        &[("AFKD_E2E_REACH_VAR", DAEMON_ONLY), ("PATH", &path)],
+        &[
+            ("AFKD_E2E_REACH_VAR", DAEMON_ONLY),
+            ("PATH", &path),
+            ("NO_PROXY", &direct),
+            ("no_proxy", &direct),
+        ],
     );
     let deadline = Instant::now() + Duration::from_secs(60);
     let ran = ["done.marker", "lock.tried", "worktree.tried"]
@@ -1012,10 +1020,14 @@ fn nothing_in_a_jail_reaches_outside_it() {
             "`{token}` was written nowhere the daemon shows; stderr=\n{stderr}"
         );
     }
-    assert!(
-        matches!(listener.accept(), Err(err) if err.kind() == std::io::ErrorKind::WouldBlock),
-        "something connected to the listener"
-    );
+    match listener.accept() {
+        Ok((_, peer)) => panic!("something connected to the listener, from {peer}"),
+        Err(err) => assert_eq!(
+            err.kind(),
+            std::io::ErrorKind::WouldBlock,
+            "accept on the listener: {err}"
+        ),
+    }
     assert!(
         !dir.path().join("cloned").exists(),
         "the clone landed in the home"

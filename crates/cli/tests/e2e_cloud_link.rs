@@ -4,6 +4,8 @@
 
 use std::collections::BTreeMap;
 use std::fs;
+use std::io::{Read, Write};
+use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::Output;
 use std::time::{Duration, Instant, SystemTime};
@@ -2910,6 +2912,38 @@ fn index_listing(plugins: &[(&str, &Path)]) -> String {
     serde_json::json!({ "index": 1, "plugins": plugins }).to_string()
 }
 
+/// The whole answer to a `GET` of `path` from the server at `address`, waited for within
+/// [`BUDGET`].
+fn get(address: &str, path: &str) -> String {
+    let mut stream = TcpStream::connect(address).expect("dial the server");
+    stream
+        .set_read_timeout(Some(BUDGET))
+        .expect("bound the read");
+    write!(stream, "GET {path} HTTP/1.1\r\nHost: {address}\r\n\r\n").expect("send the request");
+    let mut answer = String::new();
+    stream.read_to_string(&mut answer).expect("read the answer");
+    answer
+}
+
+#[test]
+fn the_index_counts_only_the_requests_for_it() {
+    let listing = index_listing(&[]);
+    let index = serve_index(&listing);
+    let address = index
+        .url
+        .strip_prefix("http://")
+        .and_then(|url| url.strip_suffix("/plugins.json"))
+        .expect("the index's address");
+    // Any process on the host can do both of these to a loopback port.
+    let _silent = TcpStream::connect(address).expect("dial and say nothing");
+    get(address, "/");
+    assert_eq!(index.hits(), 0, "neither of those asked for the index");
+
+    let answer = get(address, "/plugins.json");
+    assert!(answer.ends_with(&listing), "{answer}");
+    assert_eq!(index.hits(), 1);
+}
+
 /// The configuration `develop`, whose `daemon.afk` imports `plugin` and whose ticker writes
 /// `ticks`.
 fn importing(home: &Path, plugin: &str, ticks: &str) -> String {
@@ -4537,7 +4571,9 @@ fn the_server_updates_a_configurations_plugin_and_a_running_build_finishes() {
     fs::create_dir_all(&jobs).expect("mk the pack's source");
     publish_long_pack(&jobs, home, "1.2.0", "finished-1.2.0");
     git_repo(&jobs);
-    let index = serve_index(&index_listing(&[("@acme/jobs", &jobs)]));
+    // Bound and not yet served, so the daemon's lookup waits and the install with it.
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+    let url = index_url(&listener);
     // `develop` imports the plugin and `ops`, beside it, does not.
     let ops_jobs = ARMED_JOBS.replace("@CONF@", "ops");
     server.set(&frame(
@@ -4550,7 +4586,14 @@ fn the_server_updates_a_configurations_plugin_and_a_running_build_finishes() {
             ),
         ],
     ));
-    let daemon = start_daemon_indexed(home, &index.url);
+    let daemon = start_daemon_indexed(home, &url);
+    let missing = serde_json::json!({"plugins": {"develop": {"@acme/jobs": null}, "ops": {}}});
+    // The daemon reports the versions as they are when it reads them, so an install that ends
+    // first leaves the missing state unsaid: the index answers only once the server was told.
+    eventually_logged(home, "the server is told the plugin is missing", || {
+        server.plugins().last() == Some(&missing)
+    });
+    let index = serve_index_on(listener, &index_listing(&[("@acme/jobs", &jobs)]));
     eventually_logged(home, "the pack's build starts and ops writes", || {
         lines(home, "pack-log") == ["started"] && !lines(home, "ops-words").is_empty()
     });
@@ -4571,7 +4614,7 @@ fn the_server_updates_a_configurations_plugin_and_a_running_build_finishes() {
         server.plugins(),
         [
             serde_json::json!({"plugins": {}}),
-            serde_json::json!({"plugins": {"develop": {"@acme/jobs": null}, "ops": {}}}),
+            missing,
             versions("1.2.0"),
         ],
         "the open says no configuration yet, then the plugin is missing, then installed"

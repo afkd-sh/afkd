@@ -8,13 +8,12 @@
 //! assertions.
 //!
 //! It is dependency-free (raw [`TcpListener`]), binds `127.0.0.1:0` so it never
-//! collides, and shuts
-//! its accept loop down when dropped. Every response carries `Connection: close`
-//! so each request rides its own connection — no keep-alive parsing, and `ureq`'s
-//! agent simply reopens for the next call.
+//! collides, or serves on a listener it is handed, and shuts its accept loop down when
+//! dropped. Every response carries `Connection: close` so each request rides its own
+//! connection — no keep-alive parsing, and `ureq`'s agent simply reopens for the next call.
 
 use std::io::{BufRead, BufReader, Read, Write};
-use std::net::{TcpListener, TcpStream};
+use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
@@ -88,7 +87,8 @@ impl Router {
 /// A running loopback server. Dropping it stops the accept loop.
 pub(crate) struct Loopback {
     base: String,
-    port: u16,
+    /// Where the listener is, so [`Drop`] can wake the accept.
+    address: SocketAddr,
     captured: Arc<Mutex<Vec<Captured>>>,
     shutdown: Arc<AtomicBool>,
     handle: Option<JoinHandle<()>>,
@@ -119,8 +119,12 @@ impl LoopbackBuilder {
 
     /// Binds `127.0.0.1:0` and starts the accept loop.
     pub(crate) fn start(self) -> Loopback {
-        let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
-        let port = listener.local_addr().expect("listener address").port();
+        self.start_on(TcpListener::bind("127.0.0.1:0").expect("bind loopback"))
+    }
+
+    /// Starts the accept loop on `listener`, answering first whatever waits in its backlog.
+    pub(crate) fn start_on(self, listener: TcpListener) -> Loopback {
+        let address = listener.local_addr().expect("listener address");
         let captured = Arc::new(Mutex::new(Vec::new()));
         let shutdown = Arc::new(AtomicBool::new(false));
         let router = Arc::new(self.router);
@@ -129,8 +133,8 @@ impl LoopbackBuilder {
         let shut = Arc::clone(&shutdown);
         // The loopback's own base URL, substituted for the `{{BASE}}` token in any
         // routed reply body so a stub can hand back a URL pointing at itself (the
-        // port is only known after the bind above — see `handle_conn`).
-        let self_base = Arc::new(format!("http://127.0.0.1:{port}"));
+        // port is only known after the bind — see `handle_conn`).
+        let self_base = Arc::new(format!("http://{address}"));
         let handle = std::thread::spawn(move || {
             for conn in listener.incoming() {
                 if shut.load(Ordering::SeqCst) {
@@ -147,8 +151,8 @@ impl LoopbackBuilder {
         });
 
         Loopback {
-            base: format!("http://127.0.0.1:{port}"),
-            port,
+            base: format!("http://{address}"),
+            address,
             captured,
             shutdown,
             handle: Some(handle),
@@ -257,7 +261,7 @@ impl Drop for Loopback {
     fn drop(&mut self) {
         self.shutdown.store(true, Ordering::SeqCst);
         // Wake the blocked `accept` so the loop observes the shutdown flag.
-        let _ = TcpStream::connect(("127.0.0.1", self.port));
+        let _ = TcpStream::connect(self.address);
         if let Some(h) = self.handle.take() {
             let _ = h.join();
         }

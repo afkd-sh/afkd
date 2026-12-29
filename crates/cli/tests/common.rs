@@ -54,12 +54,12 @@
 //! and the test fails loudly rather than hanging the whole test binary.
 use std::fmt::Write as _;
 use std::io::{Read, Write};
+use std::net::TcpListener;
 use std::ops::{Deref, DerefMut};
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -2385,78 +2385,56 @@ pub(crate) fn git_init_repo(dir: &Path) {
     git_commit(dir, "seed");
 }
 
+/// The path the plugin name index is served under.
+const INDEX_PATH: &str = "/plugins.json";
+
 /// A loopback stand-in for the plugin name index on afkd.sh (ADR-0082 §11), which keeps
-/// answering and **counts** every request that reaches it.
+/// answering and **counts** the requests for the index that reach it.
 ///
 /// Shared by `e2e_plugin_docs.rs`, which serves the guide's documented index entry, and
 /// `e2e_cloud_link.rs`, whose daemons install the plugins it lists.
 ///
 /// The counter is the point. "A daemon on its own files never asks the index" is a claim
 /// about an *absence*, and a one-shot server proves nothing about one: what it takes is a
-/// server that was up, was reachable, and still saw zero. Stopped by its own [`Drop`], so
-/// no thread outlives the test.
+/// server that was up, was reachable, and still saw zero. Only a `GET` of the index counts,
+/// for any process on the host can dial a loopback port, and a connection alone says nothing
+/// about the daemon under test.
 pub(crate) struct IndexServer {
     /// The URL to point `AFKD_PLUGIN_INDEX_URL` at.
     pub(crate) url: String,
-    /// The port, so [`Drop`] can wake the accept.
-    port: u16,
-    /// Requests that reached the listener.
-    hits: Arc<AtomicUsize>,
-    /// Set by [`Drop`] before the wake-up connection.
-    stop: Arc<AtomicBool>,
-    /// The accept loop.
-    server: Option<JoinHandle<()>>,
+    /// The server, which records each request before it answers it.
+    server: loopback::Loopback,
 }
 
 impl IndexServer {
-    /// How many requests have arrived so far.
+    /// How many requests for the index have arrived so far.
     pub(crate) fn hits(&self) -> usize {
-        self.hits.load(Ordering::SeqCst)
+        self.server
+            .captured()
+            .iter()
+            .filter(|request| request.method == "GET" && request.path() == INDEX_PATH)
+            .count()
     }
 }
 
-impl Drop for IndexServer {
-    fn drop(&mut self) {
-        self.stop.store(true, Ordering::SeqCst);
-        // `accept` blocks, so the flag alone would never be read. One connection wakes it.
-        let _ = std::net::TcpStream::connect(("127.0.0.1", self.port));
-        if let Some(server) = self.server.take() {
-            let _ = server.join();
-        }
-    }
+/// The URL of the index served on `listener`.
+pub(crate) fn index_url(listener: &TcpListener) -> String {
+    let address = listener.local_addr().expect("listener address");
+    format!("http://{address}{INDEX_PATH}")
 }
 
-/// Serves `body` as `/plugins.json` on loopback, as the deployed site serves it.
-pub(crate) fn serve_index(body: &str) -> IndexServer {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind loopback");
-    let port = listener.local_addr().expect("addr").port();
-    let hits = Arc::new(AtomicUsize::new(0));
-    let stop = Arc::new(AtomicBool::new(false));
-    let head = format!(
-        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\
-         Connection: close\r\n\r\n",
-        body.len()
-    );
-    let payload = body.to_owned();
-    let (counter, flag) = (Arc::clone(&hits), Arc::clone(&stop));
-    let server = std::thread::spawn(move || {
-        while let Ok((mut socket, _)) = listener.accept() {
-            if flag.load(Ordering::SeqCst) {
-                return;
-            }
-            counter.fetch_add(1, Ordering::SeqCst);
-            let mut request = [0u8; 2048];
-            let _ = socket.read(&mut request);
-            let _ = socket.write_all(head.as_bytes());
-            let _ = socket.write_all(payload.as_bytes());
-            let _ = socket.flush();
-        }
-    });
+/// Serves `body` as the index on `listener`, as the deployed site serves it.
+pub(crate) fn serve_index_on(listener: TcpListener, body: &str) -> IndexServer {
     IndexServer {
-        url: format!("http://127.0.0.1:{port}/plugins.json"),
-        port,
-        hits,
-        stop,
-        server: Some(server),
+        url: index_url(&listener),
+        server: loopback::Loopback::builder()
+            .route("GET", INDEX_PATH, 200, body)
+            .start_on(listener),
     }
+}
+
+/// Serves `body` as the index on a loopback port of its own.
+pub(crate) fn serve_index(body: &str) -> IndexServer {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+    serve_index_on(listener, body)
 }
