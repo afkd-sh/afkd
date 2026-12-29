@@ -2,6 +2,7 @@
 //! service produces attributable, and [`drain_capturing`], the one loop that streams a
 //! child pipe into the run's [`LogSink`].
 
+use std::collections::VecDeque;
 use std::io::{self, BufRead};
 
 use afkd_engine::log::{LogSink, LogStream};
@@ -126,39 +127,56 @@ fn assemble(prefix: &[u8], chunk: &[u8]) -> Vec<u8> {
     line
 }
 
+/// Which of the bytes it drains [`drain_capturing`] keeps.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Capture {
+    /// None of them.
+    Nothing,
+    /// Every one.
+    All,
+    /// Those of the last this many lines, the earlier ones let go as it reads, so a
+    /// long-lived child cannot grow what is kept without bound.
+    LastLines(usize),
+}
+
 /// Drains `reader` line by line to EOF: streams each line through `sink`, when given,
-/// framed with its prefix and tagged with `node`, and with `capture` also keeps the
+/// framed with its prefix and tagged with `node`, and keeps what `capture` names of the
 /// child's bytes, unprefixed. The one loop every child pipe drains through.
 ///
 /// A line is everything through the next `\n`, so non-UTF-8 passes losslessly, and a
 /// final chunk without one is framed verbatim. Lines reach the sink as the child emits
-/// them. Returns the line count and the captured bytes; a read error ends the drain
+/// them. Returns the line count and the kept bytes; a read error ends the drain
 /// keeping what was read.
 pub fn drain_capturing(
     mut reader: impl BufRead,
     sink: Option<(&dyn LogSink, &[u8])>,
     stream: LogStream,
     node: Option<u64>,
-    capture: bool,
+    capture: Capture,
 ) -> (u64, Vec<u8>) {
     let mut chunk = Vec::new();
     let mut lines = 0;
-    let mut captured = Vec::new();
-    loop {
-        chunk.clear();
-        match reader.read_until(b'\n', &mut chunk) {
-            Ok(0) | Err(_) => return (lines, captured),
-            Ok(_) => {
-                if let Some((sink, prefix)) = sink {
-                    sink.write_line_tagged(stream, &assemble(prefix, &chunk), node);
-                }
-                lines += 1;
-                if capture {
-                    captured.extend_from_slice(&chunk);
+    let mut all = Vec::new();
+    let mut last = VecDeque::new();
+    while matches!(reader.read_until(b'\n', &mut chunk), Ok(read) if read > 0) {
+        if let Some((sink, prefix)) = sink {
+            sink.write_line_tagged(stream, &assemble(prefix, &chunk), node);
+        }
+        lines += 1;
+        match capture {
+            Capture::Nothing => {}
+            Capture::All => all.extend_from_slice(&chunk),
+            Capture::LastLines(n) => {
+                last.push_back(chunk.clone());
+                if last.len() > n {
+                    last.pop_front();
                 }
             }
         }
+        chunk.clear();
     }
+    all.extend(last.into_iter().flatten());
+    (lines, all)
 }
 
 #[cfg(test)]
@@ -214,7 +232,7 @@ mod tests {
             Some((&sink, b"[svc] ")),
             LogStream::Stderr,
             Some(7),
-            true,
+            Capture::All,
         );
         assert_eq!((lines, captured), (6, input.clone()));
         let tagged = sink.tagged();
@@ -247,17 +265,48 @@ mod tests {
             Some((&sink, b"")),
             LogStream::Stdout,
             None,
-            false,
+            Capture::Nothing,
         );
         assert_eq!((lines, captured), (6, Vec::new()));
         let empty = RecordingSink::new();
-        let (lines, _) =
-            drain_capturing(&b""[..], Some((&empty, b"")), LogStream::Stdout, None, true);
+        let (lines, _) = drain_capturing(
+            &b""[..],
+            Some((&empty, b"")),
+            LogStream::Stdout,
+            None,
+            Capture::All,
+        );
         assert_eq!(lines, 0);
         assert!(empty.lines().is_empty(), "an empty input writes nothing");
         // `None` (the headless path): the same raw bytes come back, nothing streamed.
-        let (_, raw) = drain_capturing(&input[..], None, LogStream::Stderr, None, true);
+        let (_, raw) = drain_capturing(&input[..], None, LogStream::Stderr, None, Capture::All);
         assert_eq!(raw, input);
+        // The last lines are kept byte for byte, the unterminated one included, and the
+        // sink still sees every line.
+        let tail = [
+            b"\n".as_slice(),
+            "x".repeat(4096).as_bytes(),
+            b"\n",
+            "no trailing newline här".as_bytes(),
+        ]
+        .concat();
+        let every = RecordingSink::new();
+        for (n, kept) in [
+            (0, Vec::new()),
+            (3, tail),
+            (6, input.clone()),
+            (100, input.clone()),
+        ] {
+            let (lines, captured) = drain_capturing(
+                &input[..],
+                Some((&every, b"")),
+                LogStream::Stderr,
+                None,
+                Capture::LastLines(n),
+            );
+            assert_eq!((lines, captured), (6, kept), "the last {n}");
+        }
+        assert_eq!(every.lines().len(), 4 * 6);
     }
 
     #[test]

@@ -444,7 +444,8 @@ name = "hold"
 
 /// The executable of `@test/probe`: `hello` is greeted in proto 2 and everything else is ok. A
 /// `look` appends `<label>=readable` or `<label>=denied` to `plugin-saw.log` in `home`, by whether
-/// the plugin's own process can read the path it is given.
+/// the plugin's own process can read the path it is given, with ` note=<value>` after it when the
+/// process holds a `PROBE_NOTE`.
 fn probe_exec(home: &Path) -> String {
     format!(
         r#"#!/bin/sh
@@ -458,7 +459,8 @@ while IFS= read -r request; do
     call)
       label=$(field label)
       path=$(field path)
-      if [ -r "$path" ]; then echo "$label=readable" >> "$saw"; else echo "$label=denied" >> "$saw"; fi
+      if [ -r "$path" ]; then seen=readable; else seen=denied; fi
+      echo "$label=$seen${{PROBE_NOTE:+ note=$PROBE_NOTE}}" >> "$saw"
       reply '{{"ok":true}}' ;;
     *) reply '{{"ok":true}}' ;;
   esac
@@ -896,5 +898,148 @@ worker :: service(interval) {
         read("plugin-saw.log").lines().collect::<Vec<_>>(),
         ["outer=readable", "inner=denied"],
         "stderr=\n{stderr}"
+    );
+}
+
+/// A plugin called in a jailed block, by a service with no trigger of it, starts though the jail
+/// does not name its folder: its executable is bound. In a jail where that program cannot run,
+/// its `/bin/sh` not there, the call's error holds bubblewrap's own words.
+#[test]
+fn a_jailed_call_starts_its_plugin_unnamed_and_says_why_when_it_cannot() {
+    let config = r#"import "afkd"; import "svc:interval"; import "std:fs"; import "@test/probe"
+
+open :: jail {
+  network    []
+  read_only  [ "/usr", "/etc" ]
+  read_write [ "{home}/out" ]
+}
+
+bare :: jail {
+  network    []
+  read_write [ "{home}/out" ]
+}
+
+look :: proc(label: str) -> str {
+  match probe.look(label, "/") {
+    Ok() => return "Ok"
+    Err(e) => return "Err #{e.message}"
+  }
+}
+
+worker :: service(interval) {
+  every    100ms
+  work_dir "{home}/out"
+
+  on_run proc(run: afkd.Run) {
+    match sh("test ! -f ../done.marker") {
+      Ok(_) => {
+        jailed open {
+          _ = fs.write_file("open.txt", look("open"))
+        }
+        jailed bare {
+          _ = fs.write_file("bare.txt", look("bare"))
+        }
+        $ touch ../done.marker
+      }
+      Err(_) => { }
+    }
+  }
+}
+"#;
+    let dir = home_with_probe(config);
+    if !confines() {
+        return;
+    }
+    let out_dir = dir.path().join("out");
+    std::fs::create_dir(&out_dir).expect("mk the out dir");
+
+    let out = run_observing_with_env(dir.path(), &[], DONE);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(0), "stderr=\n{stderr}");
+    let read = |name: &str| std::fs::read_to_string(out_dir.join(name)).unwrap_or_default();
+    assert_eq!(read("open.txt"), "Ok", "stderr=\n{stderr}");
+    let bare = read("bare.txt");
+    let exec = plugins_root(dir.path()).join("@test/probe/afkd-probe");
+    assert!(
+        bare.starts_with("Err ")
+            && bare.contains("bwrap: execvp")
+            && bare.contains(&exec.display().to_string()),
+        "{bare}\nstderr=\n{stderr}"
+    );
+}
+
+/// A variable `env.vars` sets around a jailed block reaches a plugin called in it; one set
+/// inside the block, which the jail's `env` does not list, fails the run at the call with the
+/// refusal in its trace, and starts no plugin.
+#[test]
+fn env_vars_reach_a_jailed_plugin_from_around_the_block_and_not_from_inside_it() {
+    let config = r#"import "afkd"; import "svc:interval"; import "std:env"; import "@test/probe"
+
+box :: jail {
+  network    []
+  read_only  [ "/usr", "/etc" ]
+  read_write [ "{home}/plugin-saw.log", "{home}/out" ]
+}
+
+worker :: service(interval) {
+  every    100ms
+  work_dir "{home}/out"
+
+  on_run proc(run: afkd.Run) {
+    match sh("test ! -f ../started.marker") {
+      Ok(_) => {
+        $ touch ../started.marker
+        with env.vars({ PROBE_NOTE: "夜間 ✓" }) {
+          jailed box {
+            _ = probe.look("around", "/")
+          }
+        }
+        jailed box {
+          with env.vars({ PROBE_NOTE: "inside" }) {
+            _ = probe.look("inside", "/")
+          }
+        }
+        $ touch ../unreached.marker
+      }
+      Err(_) => {
+        $ touch ../done.marker
+      }
+    }
+  }
+}
+"#;
+    let dir = home_with_probe(config);
+    if !confines() {
+        return;
+    }
+    std::fs::create_dir(dir.path().join("out")).expect("mk the out dir");
+    let saw = dir.path().join("plugin-saw.log");
+    std::fs::write(&saw, "").expect("mk the plugin's log, for the jail to bind");
+
+    let out = run_observing_with_env(dir.path(), &[], DONE);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(0), "stderr=\n{stderr}");
+    assert_eq!(
+        std::fs::read_to_string(&saw)
+            .expect("read the plugin's log")
+            .lines()
+            .collect::<Vec<_>>(),
+        ["around=readable note=夜間 ✓"],
+        "stderr=\n{stderr}"
+    );
+    let refusal = "the environment variable PROBE_NOTE is set inside the jail and not listed in \
+                   the jail's env, so no plugin gets it: list it there, or set it around the \
+                   jailed block";
+    let traces: Vec<String> = run_traces(dir.path(), "worker")
+        .iter()
+        .filter_map(|trace| std::fs::read_to_string(trace).ok())
+        .collect();
+    assert!(
+        traces.iter().any(|trace| trace.contains(refusal)),
+        "no trace holds the refusal: {traces:#?}\nstderr=\n{stderr}"
+    );
+    assert!(
+        !dir.path().join("unreached.marker").exists(),
+        "the refused call failed its run"
     );
 }

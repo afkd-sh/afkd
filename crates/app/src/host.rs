@@ -7681,7 +7681,7 @@ mod tests {
         // compose that exact sink shape: a `BroadcastLogSink` over the host registry (its
         // base stands in for the file-only branch) driven via `drain_capturing` under a
         // node id.
-        use afkd_system::drain_capturing;
+        use afkd_system::{drain_capturing, Capture};
 
         let (host, path, _rx, _dir) = started(&["web"]);
         let base = RecordingSink::shared();
@@ -7699,7 +7699,7 @@ mod tests {
             Some((&sink, b"[web] [cargo] ")),
             EngineLogStream::Stdout,
             Some(7),
-            false,
+            Capture::Nothing,
         );
 
         assert_eq!(

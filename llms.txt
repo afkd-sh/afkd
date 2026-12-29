@@ -646,9 +646,10 @@ A **jail** is a named OS confinement policy, enforced by the platform backend
   lacks stays unset. What the config sets for the run is added whatever the list names: the
   service's `env {}` map, which sets values where a jail's `env` names them,
   `env.vars(…)`, an `sh` call's `env`, afkd's `AFKD_*` variables and the proxy variables
-  above. An agent's CLI needs `PATH`, since afkd starts it by name, `HOME` for its own
-  files, and the variable its credential is in. An entry that is not a variable's name is
-  an error.
+  above. The exception is a plugin the daemon starts for a `jailed` block: a variable only an
+  `env.vars(…)` inside the block sets reaches it only where the list names it. An agent's CLI
+  needs `PATH`, since afkd starts it by name, `HOME` for its own files, and the variable its
+  credential is in. An entry that is not a variable's name is an error.
 - `memory` and `swap` are ceilings on each command and agent, counted in 1024s (`"512M"`,
   `"8G"`; `swap "0"` allows none). Each runs in a systemd scope of its own; one over its ceiling
   has its largest process OOM-killed, never the daemon or another run, and its step ends with
@@ -657,9 +658,9 @@ A **jail** is a named OS confinement policy, enforced by the platform backend
   is not root under a system unit), a jail that sets a ceiling refuses its steps and the
   rest run uncapped.
 - **The run's scratch directory is bound read-write in every jail**, never listed.
-- **A plugin's state directory is bound read-write for that plugin's confined children**
-  (a child for one action call, a scope's child, a plugin worker), and nothing else of
-  afkd's state is added.
+- **A plugin's state directory is bound read-write, and its executable read-only, for that
+  plugin's confined children** (a child for one action call, a scope's child, a plugin
+  worker). Nothing else of the plugin's folder or of afkd's state is added.
 - A `read_write` path at or under `/dev` is bound as a device, so a confined step can
   open a granted GPU node; under `read_only` it is a plain file. Every jail gets the
   backend's own minimal `/dev`, and no host device beyond it unless named.

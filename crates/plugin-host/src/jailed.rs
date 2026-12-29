@@ -71,7 +71,9 @@ pub(crate) struct Checked {
 ///   become canonical;
 /// - each environment name is one the composed policy passes or one the record sets itself.
 ///   The value of a name only the policy passes comes from the daemon's own environment at the
-///   spawn, which the chokepoint reads by that list alone;
+///   spawn, which the chokepoint reads by that list alone. A name the body chose is refused
+///   otherwise: the launcher that raises the jail runs outside it with the child's
+///   environment, so such a name, `LD_PRELOAD` say, could load the body's code there;
 /// - the token is the record's or one it covers, as a `parallel` branch's is.
 ///
 /// # Errors
@@ -129,7 +131,9 @@ pub(crate) fn checked(record: &RunContext, sent: Sent<'_>) -> Result<Checked, St
         for name in sent.extra_env.keys() {
             if !policy.env.contains(name) && !record.extra_env.contains_key(name) {
                 return Err(format!(
-                    "the environment variable {name} is not one this scope's sandbox passes"
+                    "the environment variable {name} is set inside the jail and not listed in \
+                     the jail's env, so no plugin gets it: list it there, or set it around the \
+                     jailed block"
                 ));
             }
         }
@@ -504,13 +508,17 @@ mod tests {
                 .map(|name| ((*name).to_owned(), format!("{name} — 値")))
                 .collect()
         };
-        for (names, passes) in [
-            (&["PATH"][..], true),
-            (&["AFKD_SCRATCH_DIR"], true),
-            (&["PATH", "AFKD_SCRATCH_DIR"], true),
-            (&[], true),
-            (&["HOME"], false),
-            (&["PATH", "AWS_SECRET_ACCESS_KEY"], false),
+        for (names, refused) in [
+            (&["PATH"][..], None),
+            (&["AFKD_SCRATCH_DIR"], None),
+            (&["PATH", "AFKD_SCRATCH_DIR"], None),
+            (&[], None),
+            (&["HOME"], Some("HOME")),
+            (&["LD_PRELOAD"], Some("LD_PRELOAD")),
+            (
+                &["PATH", "AWS_SECRET_ACCESS_KEY"],
+                Some("AWS_SECRET_ACCESS_KEY"),
+            ),
         ] {
             let env = sent_env(names);
             let result = checked(
@@ -520,10 +528,16 @@ mod tests {
                     ..plain(&record, &tree.work)
                 },
             );
-            assert_eq!(result.is_ok(), passes, "{names:?}: {result:?}");
-            match result {
-                Ok(checked) => assert_eq!(checked.extra_env, env),
-                Err(err) => assert!(err.contains("environment variable"), "{err}"),
+            match refused {
+                None => assert_eq!(result.expect("passes").extra_env, env, "{names:?}"),
+                Some(name) => assert_eq!(
+                    result.expect_err("is refused"),
+                    format!(
+                        "the environment variable {name} is set inside the jail and not listed \
+                         in the jail's env, so no plugin gets it: list it there, or set it \
+                         around the jailed block"
+                    )
+                ),
             }
         }
     }

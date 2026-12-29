@@ -1030,7 +1030,7 @@ fn group_present(pgid: Pid) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::prefix::drain_capturing;
+    use crate::prefix::{drain_capturing, Capture};
     use afkd_engine::log::{LogSink, LogStream};
     use afkd_engine::sandbox::SandboxPolicy;
     use afkd_lang::{SettingsEntry, SettingsTree, SettingsValue};
@@ -2500,7 +2500,7 @@ mod tests {
             Some((&sink, b"")),
             LogStream::Stdout,
             None,
-            false,
+            Capture::Nothing,
         );
         assert_eq!(lines, 4000);
         assert_eq!(*lock(&sink.0), "línea ✓\n".repeat(4000).into_bytes());

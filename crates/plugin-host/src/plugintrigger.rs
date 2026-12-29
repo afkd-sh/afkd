@@ -77,7 +77,7 @@ use afkd_lang::{
 };
 use afkd_system::cgroup::OomKill;
 use afkd_system::{
-    drain_capturing, source_prefix, ChildInput, ChildProcessGroups, PipedChild, SpawnSpec,
+    drain_capturing, source_prefix, Capture, ChildInput, ChildProcessGroups, PipedChild, SpawnSpec,
     SpawnStdio,
 };
 use afkd_wire::proto::MAX_LINE;
@@ -795,7 +795,10 @@ enum ChildState {
 pub(crate) enum CallFailure {
     /// No reply inside the deadline, often a slow network: restarted on a backoff.
     Missed(String),
-    /// Anything else, which a restart cannot fix, so the wire latches.
+    /// The child ended, or closed its stdout, before it answered: its stderr may say why.
+    /// A restart cannot fix it, so the wire latches.
+    Gone(String),
+    /// Anything else, which a restart cannot fix either, so the wire latches.
     Broken(String),
 }
 
@@ -803,7 +806,7 @@ impl CallFailure {
     /// The operator-facing clause.
     pub(crate) fn reason(&self) -> &str {
         match self {
-            Self::Missed(reason) | Self::Broken(reason) => reason,
+            Self::Missed(reason) | Self::Gone(reason) | Self::Broken(reason) => reason,
         }
     }
 }
@@ -916,7 +919,7 @@ impl Pipe {
     ) -> Result<String, CallFailure> {
         match Precall::of(&self.replies.try_recv()) {
             Precall::Spoke => return Err(CallFailure::Broken(OUT_OF_TURN.to_owned())),
-            Precall::Gone => return Err(CallFailure::Broken(self.gone_note())),
+            Precall::Gone => return Err(CallFailure::Gone(self.gone_note())),
             Precall::Clear => {}
         }
         // A write error is not raised: an early exit gives `EPIPE`, and the reply is the
@@ -943,7 +946,7 @@ impl Pipe {
                 "it did not answer `{call}` within {}s",
                 deadline.as_secs_f64()
             ))),
-            Err(mpsc::RecvTimeoutError::Disconnected) => Err(CallFailure::Broken(self.gone_note())),
+            Err(mpsc::RecvTimeoutError::Disconnected) => Err(CallFailure::Gone(self.gone_note())),
         }
     }
 
@@ -1119,7 +1122,7 @@ impl Wire {
                     Some((sink.as_ref(), &prefix)),
                     LogStream::Stderr,
                     None,
-                    false,
+                    Capture::Nothing,
                 );
             }
         });
@@ -1228,7 +1231,7 @@ impl Wire {
             self.end(*live);
         }
         *state = match failure {
-            CallFailure::Broken(reason) => ChildState::Dead(reason),
+            CallFailure::Gone(reason) | CallFailure::Broken(reason) => ChildState::Dead(reason),
             CallFailure::Missed(reason) => {
                 let misses = self.misses.load(Ordering::Relaxed).saturating_add(1);
                 self.misses.store(misses, Ordering::Relaxed);

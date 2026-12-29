@@ -12,7 +12,7 @@ use afkd_engine::log::{LogSink, LogStream};
 use afkd_engine::worker::WorkerTask;
 
 use crate::piped::ChildInput;
-use crate::prefix::{drain_capturing, emit_line, source_prefix};
+use crate::prefix::{drain_capturing, emit_line, source_prefix, Capture};
 use crate::subprocess::{ChildProcessGroups, SpawnSpec};
 
 /// What one agent-CLI launch drained: the raw stdout bytes and the stderr, lossily
@@ -83,7 +83,7 @@ where
                         .map(|(sink, prefix)| (sink.as_ref(), prefix.as_slice())),
                     LogStream::Stderr,
                     None,
-                    true,
+                    Capture::All,
                 )
                 .1
             }

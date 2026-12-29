@@ -18,7 +18,7 @@ use afkd_engine::narrate::signal_name;
 use afkd_engine::trace::OutSize;
 
 use crate::cgroup::OomKill;
-use crate::prefix::{drain_capturing, emit_text, source_prefix, LinePrefix};
+use crate::prefix::{drain_capturing, emit_text, source_prefix, Capture, LinePrefix};
 use crate::subprocess::{ChildProcessGroups, SpawnSpec, SpawnStdio};
 
 /// How long a timed-out `sh(...)` call's group has between SIGTERM and SIGKILL.
@@ -288,6 +288,11 @@ impl ShellCommandRunner {
         let err_sink = child_sink;
         // `ctx.trace_node` is this step's `Cmd` node, so every line is tagged with it.
         let node = ctx.trace_node;
+        let capture = if capture {
+            Capture::All
+        } else {
+            Capture::Nothing
+        };
         // A read error ends a drain best-effort, keeping what was already read.
         let out_drain = std::thread::spawn(move || match stdout {
             Some(out) => drain_capturing(

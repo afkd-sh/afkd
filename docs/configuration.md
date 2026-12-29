@@ -376,7 +376,9 @@ Bubblewrap (`bwrap`) on Linux.
   afkd's `AFKD_*` variables and the proxy variables `network` adds. An agent's CLI needs
   `PATH`, since afkd starts it by name, `HOME` for its own files, and the variable its
   credential is in, such as `ANTHROPIC_API_KEY`. An entry that is not a variable's name is
-  an error.
+  an error. A plugin the daemon starts for a `jailed` block gets an `env.vars(…)` set inside
+  the block only for a name the list holds or the config sets around the block too
+  ([the reference](language/reference.md#82-applying-a-jail) says why).
 - **`memory` and `swap` are ceilings on each command and agent**, counted in 1024s
   (`"512M"`, `"8G"`; `swap "0"` allows none). Each runs in a systemd scope of its own, and one
   over its ceiling has its largest process OOM-killed, and only that one, never the daemon or
@@ -387,10 +389,13 @@ Bubblewrap (`bwrap`) on Linux.
 - **The run's scratch directory is always bound read-write**, in every jail; it is
   never listed.
 - **The daemon starts a plugin's children for a jailed body, and binds the plugin's state
-  directory for them**, read-write: a child for one action call, a scope's child and a
-  plugin worker, each under the calling step's jail. It is [the plugin's own
-  directory](plugins.md#a-directory-that-outlives-the-call), and the jail's own process does
-  not see it. Nothing else of afkd's state is added.
+  directory and executable for them**: a child for one action call, a scope's child and a
+  plugin worker, each under the calling step's jail. The state directory, read-write, is
+  [the plugin's own directory](plugins.md#a-directory-that-outlives-the-call); the
+  executable is read-only, so a jail need not name afkd's plugin folder, and nothing else of
+  that folder is bound ([the reference](language/reference.md#82-applying-a-jail) has what
+  such a child gets). The jail's own process sees neither. Nothing else of afkd's state is
+  added.
 - A `read_write` path at or under `/dev` is bound so the node still works as a **device**
   (`bwrap`'s `--dev-bind`), which is what lets a confined step open a GPU node; the same
   path under `read_only` is bound as a plain file. Every jail gets the backend's own

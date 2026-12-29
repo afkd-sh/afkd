@@ -19,7 +19,7 @@ pub use host::SystemHost;
 pub use http::UreqHttp;
 pub use logclock::SystemLogClock;
 pub use piped::{ChildInput, ChildPipe, PipedChild, DRAIN_GRACE};
-pub use prefix::{drain_capturing, source_prefix, LinePrefix};
+pub use prefix::{drain_capturing, source_prefix, Capture, LinePrefix};
 pub use random::SystemRandom;
 pub use readiness::{memory_finding, probe_host, ProbeFinding, ProbeOutcome, ReadinessReport};
 pub use service::{ServiceDef, ServiceRunner};

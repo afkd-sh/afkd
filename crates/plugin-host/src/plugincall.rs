@@ -16,11 +16,13 @@
 //! service is declared under, read at each call from [`ProviderSettings`], so a reload reaches the
 //! next call. `state_dir` is the plugin's own directory, made before the child starts. The calling
 //! context's working dir, env, grants and sandbox reach the child, so a confined call fails closed
-//! with no backend, and its grants gain the state directory, which the child may write whatever
-//! its sandbox allows. The child is always ended, its group killed by pgid, never by token, since
-//! a `parallel`'s branches share one token. A scope's child is registered under a token no run
-//! kill covers, so its owed `exit` still arrives however the block ended. stderr is teed into the
-//! run's output under `[<install>:err]`.
+//! with no backend, and its grants gain the state directory read-write and the executable
+//! read-only, which the child may write and run whatever its sandbox allows. The child is always
+//! ended, its group killed by pgid, never by token, since a `parallel`'s branches share one
+//! token. A scope's child is registered under a token no run kill covers, so its owed `exit`
+//! still arrives however the block ended. stderr is teed into the run's output under
+//! `[<install>:err]`, and its last lines, masked, are part of the error of a child that ends
+//! before it answers.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::BufReader;
@@ -35,11 +37,14 @@ use serde::Serialize;
 use afkd_engine::action::{ActionEnd, PluginCalls, PluginScope};
 use afkd_engine::context::{RunContext, RunToken};
 use afkd_engine::log::LogStream;
+use afkd_engine::secret::Mask;
 use afkd_engine::sync::{read_lock, write_lock, StopToken, STOP_POLL};
 use afkd_engine::worktree::BackingStore;
 use afkd_lang::Value;
 use afkd_system::cgroup::OomKill;
-use afkd_system::{drain_capturing, source_prefix, ChildProcessGroups, Pid, SpawnSpec, SpawnStdio};
+use afkd_system::{
+    drain_capturing, source_prefix, Capture, ChildProcessGroups, Pid, SpawnSpec, SpawnStdio,
+};
 
 use crate::jailed::{checked, Sent};
 use crate::pluginaction::{
@@ -48,7 +53,7 @@ use crate::pluginaction::{
 use crate::plugins::{ensure_state_dir, ActionProvider, Plugins};
 // The one call this wire makes is the trigger child's `call`, by the same name, so the
 // pipe gives it the same longer reply.
-use crate::plugintrigger::{spawn_framer, Pipe, CALL, MAX_CALL_LINE};
+use crate::plugintrigger::{spawn_framer, CallFailure, Pipe, CALL, MAX_CALL_LINE};
 
 /// How long one call may take before afkd gives up on its child: ten minutes, so a plugin can
 /// wait out the rate limit of the service it calls inside the call. A field rather than read at
@@ -58,6 +63,12 @@ const CALL_DEADLINE: Duration = Duration::from_secs(600);
 /// How long a call waits to reap a child whose stdout just closed, so a crash reports its exit
 /// status. The path is already failing, so it costs nothing anyone waits on.
 const REAP_GRACE: Duration = Duration::from_millis(250);
+
+/// How many of the last lines of a child's stderr are kept for its error.
+const TAIL_LINES: usize = 5;
+
+/// The most characters of those lines an error quotes: the last ones.
+const TAIL_CHARS: usize = 2000;
 
 /// Each provider's settings file as the JSON its call children are sent, by install name, under
 /// its configuration on a daemon running several (`develop/@acme/kanban`), and the plugins each
@@ -194,8 +205,9 @@ impl PluginCallAdapter {
         };
         // Unconditional: a per-call child that outlived its call would accumulate for the
         // daemon's life.
-        let oom = child.end();
-        decoded(oom_named(reply, oom), CALL)
+        let ended = child.end();
+        let line = reply.map_err(|failure| worded(&failure, &ended))?;
+        decoded(&line, CALL)
     }
 
     /// The context a jailed body's request runs under, or why it is refused: the record's own,
@@ -377,20 +389,27 @@ impl PluginCalls for PluginCallAdapter {
             ),
             self.call_deadline,
         );
-        let entered = decoded(reply.clone(), ENTER)
-            .and_then(|reply| reply.agreed("the plugin refused to set the scope up"));
-        if let Err(problem) = entered {
-            let oom = live.end();
-            // A reply that never came names its OOM; a refusal stands as written.
-            let problem = oom_named(reply, oom).err().unwrap_or(problem);
-            return Err(fault(problem));
-        }
-        Ok(Box::new(CallScope {
-            live: Some(live),
-            exit: request(EXIT, None, None, None),
-            name: format!("{install}.{withable}"),
-            deadline: self.call_deadline,
-        }))
+        let problem = match reply {
+            // A refusal stands as written, whatever became of the child after it.
+            Ok(answer) => match decoded(&answer, ENTER)
+                .and_then(|reply| reply.agreed("the plugin refused to set the scope up"))
+            {
+                Ok(()) => {
+                    return Ok(Box::new(CallScope {
+                        live: Some(live),
+                        exit: request(EXIT, None, None, None),
+                        name: format!("{install}.{withable}"),
+                        deadline: self.call_deadline,
+                    }))
+                }
+                Err(problem) => {
+                    live.end();
+                    problem
+                }
+            },
+            Err(failure) => worded(&failure, &live.end()),
+        };
+        Err(fault(problem))
     }
 }
 
@@ -421,20 +440,39 @@ fn killing_on_cancel<T>(
     })
 }
 
-/// A failed reply as its child's OOM kill names it, when its cgroup ceiling killed it: the
-/// pipe only saw the child go. A reply that came is left alone, since the child answered
-/// before any kill.
-fn oom_named(reply: Result<String, String>, oom: Option<OomKill>) -> Result<String, String> {
-    match (reply, oom) {
-        (Err(_), Some(oom)) => Err(oom.sentence()),
-        (reply, _) => reply,
+/// Why an exchange that got no reply failed, worded by how its child ended: the OOM kill when
+/// its cgroup ceiling killed it, since the pipe only saw it go; else, for a child gone before
+/// it answered, the failure and the last lines of its stderr; else the failure alone.
+fn worded(failure: &CallFailure, ended: &Ended) -> String {
+    match (&ended.oom, failure) {
+        (Some(oom), _) => oom.sentence(),
+        (None, CallFailure::Gone(reason)) if !ended.stderr_tail.is_empty() => {
+            format!("{reason}: {}", ended.stderr_tail)
+        }
+        (None, failure) => failure.reason().to_owned(),
+    }
+}
+
+/// A child's last stderr lines as part of a one-line error: read as UTF-8 lossily and masked
+/// whole, before anything is cut; then its blank lines dropped, the rest trimmed and joined by
+/// ` | `, and no more than the last [`TAIL_CHARS`] characters of that, behind a `…`.
+fn one_line(tail: &[u8], mask: &Mask) -> String {
+    let line = mask
+        .mask(&String::from_utf8_lossy(tail))
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect::<Vec<_>>()
+        .join(" | ");
+    match line.char_indices().nth_back(TAIL_CHARS) {
+        Some((at, dropped)) => format!("…{}", &line[at + dropped.len_utf8()..]),
+        None => line,
     }
 }
 
 /// A reply line decoded as the `call` reply, or why it is not one.
-fn decoded(line: Result<String, String>, call: &str) -> Result<CallReply, String> {
-    serde_json::from_str(&line?)
-        .map_err(|err| format!("it wrote a malformed `{call}` reply: {err}"))
+fn decoded(line: &str, call: &str) -> Result<CallReply, String> {
+    serde_json::from_str(line).map_err(|err| format!("it wrote a malformed `{call}` reply: {err}"))
 }
 
 /// A withable's scope in a child of its own, held for the block, with its `exit` line built
@@ -455,8 +493,10 @@ impl PluginScope for CallScope {
             return Ok(());
         };
         let reply = live.call(EXIT, &self.exit, self.deadline);
-        let oom = live.end();
-        decoded(oom_named(reply, oom), EXIT)
+        let ended = live.end();
+        reply
+            .map_err(|failure| worded(&failure, &ended))
+            .and_then(|line| decoded(&line, EXIT))
             .and_then(|reply| reply.agreed("the plugin refused to tear the scope down"))
             .map_err(|problem| format!("{} teardown: {problem}", self.name))
     }
@@ -466,8 +506,8 @@ impl Drop for CallScope {
     /// A scope dropped unexited still ends its child, with no `exit` sent.
     fn drop(&mut self) {
         if let Some(live) = self.live.take() {
-            // No reply is reported here, so neither is an OOM.
-            let _ = live.end();
+            // No reply is reported here, so neither is how the child ended.
+            live.end();
         }
     }
 }
@@ -488,11 +528,24 @@ struct CallRequest<'a> {
 struct Live {
     pipe: Pipe,
     process_groups: Arc<ChildProcessGroups>,
+    /// Where the stderr reader sends the child's last lines once it has read them all.
+    stderr_tail: mpsc::Receiver<Vec<u8>>,
+    /// The run's mask, which those lines are quoted through.
+    mask: Mask,
+}
+
+/// What an ended child leaves to word a failed exchange with.
+struct Ended {
+    /// Its OOM kill, when its cgroup ceiling killed it.
+    oom: Option<OomKill>,
+    /// The last lines it wrote to stderr, masked and on one line; empty when it wrote none.
+    stderr_tail: String,
 }
 
 impl Live {
-    /// Spawns `exec` through the chokepoint with `ctx`'s stack, its group under `token`, its
-    /// plugin's `state_dir` granted read-write beside the context's own grants.
+    /// Spawns `exec` through the chokepoint with `ctx`'s stack, its group under `token`. Beside
+    /// the context's own grants, its plugin's `state_dir` is granted read-write and `exec`
+    /// itself is bound read-only, so a jail need not name the plugin's folder.
     fn spawn(
         exec: &Path,
         tag: &str,
@@ -502,14 +555,15 @@ impl Live {
         process_groups: &Arc<ChildProcessGroups>,
     ) -> Result<Self, String> {
         // Field for field the `run_cmd` spec, which confines this child exactly as a command
-        // beside it, plus the one directory of afkd's state the plugin keeps its own in. Stdin
-        // is a pipe we must close.
+        // beside it, plus the one directory of afkd's state the plugin keeps its own in and the
+        // program itself, which a jail's lists need not name. Stdin is a pipe we must close.
         let mut granted = ctx.backing_store.read_write.clone();
         granted.push(state_dir.to_path_buf());
         let spec = SpawnSpec::new(exec)
             .current_dir(&ctx.working_dir)
             .granted_dirs(granted)
             .read_only_carveouts(ctx.backing_store.read_only.clone())
+            .read_only_paths(vec![exec.to_path_buf()])
             .envs(ctx.extra_env.clone())
             .sandbox_context(ctx.run_context_map())
             .stdio(SpawnStdio::PipedDuplex);
@@ -532,17 +586,20 @@ impl Live {
                 source_prefix(&capture.prefix, tag, LogStream::Stderr),
             )
         });
+        let (kept, stderr_tail) = mpsc::channel();
         let diagnostics = thread::spawn(move || {
             if let Some(err) = stderr {
-                drain_capturing(
+                let (_, tail) = drain_capturing(
                     BufReader::new(err),
                     capture
                         .as_ref()
                         .map(|(sink, prefix)| (sink.as_ref(), prefix.as_slice())),
                     LogStream::Stderr,
                     None,
-                    false,
+                    Capture::LastLines(TAIL_LINES),
                 );
+                // The receiver outlives this thread, which is joined before the tail is read.
+                let _ = kept.send(tail);
             }
         });
         Ok(Self {
@@ -554,28 +611,35 @@ impl Live {
                 reap_grace: REAP_GRACE,
             },
             process_groups: Arc::clone(process_groups),
+            stderr_tail,
+            mask: ctx.mask.clone(),
         })
     }
 
     /// Writes one call line and reads its reply, strictly one in, one out.
-    fn call(&mut self, call: &str, line: &str, deadline: Duration) -> Result<String, String> {
-        self.pipe
-            .call(call, line, deadline)
-            .map_err(|failure| failure.reason().to_owned())
+    fn call(&mut self, call: &str, line: &str, deadline: Duration) -> Result<String, CallFailure> {
+        self.pipe.call(call, line, deadline)
     }
 
     /// Takes the child down, on every outcome: killed outright, since it has already answered
-    /// or forfeited and a plugin ignoring SIGINT would hold the call for seconds. Its OOM
-    /// kill, when its cgroup ceiling killed it.
-    fn end(self) -> Option<OomKill> {
+    /// or forfeited and a plugin ignoring SIGINT would hold the call for seconds.
+    fn end(self) -> Ended {
         let Self {
             pipe,
             process_groups,
+            stderr_tail,
+            mask,
         } = self;
         // Killed before `end`, which would first wait out a cancelled branch's ladder.
-        pipe.end(&process_groups, |pgid| {
+        let oom = pipe.end(&process_groups, |pgid| {
             process_groups.kill_registered_now(pgid);
-        })
+        });
+        // `end` joined the stderr reader, so what it kept is here.
+        let tail = stderr_tail.try_recv().unwrap_or_default();
+        Ended {
+            oom,
+            stderr_tail: one_line(&tail, &mask),
+        }
     }
 }
 
@@ -1099,18 +1163,28 @@ mod tests {
     #[test]
     fn an_oom_killed_call_names_its_ceiling() {
         use afkd_system::cgroup::{fake, Ceiling, MemoryCeilings};
+        let ended = |oom, stderr_tail: &str| Ended {
+            oom,
+            stderr_tail: stderr_tail.to_owned(),
+        };
         let oom = Some(OomKill { ceiling: 64 << 20 });
-        let gone = || Err("it exited with status 137 before answering".to_owned());
+        let gone = CallFailure::Gone("it exited with status 137".to_owned());
+        let missed = CallFailure::Missed("it did not answer `call` within 1s".to_owned());
+        let broken = CallFailure::Broken("it wrote a line with no call outstanding".to_owned());
+        // The OOM kill says why, whatever the child wrote.
         assert_eq!(
-            oom_named(gone(), oom),
-            Err("it ran out of memory (killed at its 64M memory ceiling)".to_owned())
+            worded(&gone, &ended(oom, "確保中…")),
+            "it ran out of memory (killed at its 64M memory ceiling)"
         );
-        assert_eq!(oom_named(gone(), None), gone());
-        // The child answered before any kill: its reply stands.
+        // A child gone on its own is quoted, and only such a child.
         assert_eq!(
-            oom_named(Ok(r#"{"ok":true}"#.into()), oom),
-            Ok(r#"{"ok":true}"#.to_owned())
+            worded(&gone, &ended(None, "確保中…")),
+            "it exited with status 137: 確保中…"
         );
+        assert_eq!(worded(&gone, &ended(None, "")), gone.reason());
+        for failure in [missed, broken] {
+            assert_eq!(worded(&failure, &ended(None, "確保中…")), failure.reason());
+        }
 
         // Through a capped chokepoint: the action's child marks its own scope killed, as the
         // kernel would, and goes without answering, so the action's error names the OOM.
@@ -1146,6 +1220,153 @@ mod tests {
         );
         assert_eq!(groups.tracked_groups(), 0);
         assert_eq!(std::fs::read_dir(&runs).expect("runs").count(), 0);
+    }
+
+    /// A secret a run holds, which its plugin may write back.
+    const SECRET: &str = "tok-秘密-123";
+
+    #[test]
+    fn a_child_gone_before_it_answered_is_quoted_by_its_last_stderr_lines_masked() {
+        // Seven lines, one blank: the last five are kept, the blank one dropped, each trimmed,
+        // and the secret the run holds shows as `***`, whether or not the run keeps output.
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let body = format!(
+            "#!/bin/sh\nIFS= read -r request\n\
+             printf '%s\\n' 'first — dropped' 'second — dropped' '  Traceback: 認証 ✓  ' '' \
+             'token {SECRET} rejected' '  File \"bot.py\"' 'RuntimeError: 失敗' 1>&2\n\
+             exit 3\n"
+        );
+        for captured in [false, true] {
+            let sink = Arc::new(RecordingSink::new());
+            let mut ctx = ctx(tmp.path());
+            ctx.mask.add(SECRET);
+            ctx.captured_output = captured.then(|| CapturedOutput {
+                sink: Arc::clone(&sink) as Arc<dyn afkd_engine::log::LogSink>,
+                prefix: Arc::from(b"[digest] ".as_slice()),
+                node: None,
+            });
+            let (end, tracked) = call_in(tmp.path(), &body, "note", vec![(None, text("x"))], &ctx);
+            assert_eq!(
+                end.expect("a result").error,
+                "it exited with status 3: Traceback: 認証 ✓ | token *** rejected | \
+                 File \"bot.py\" | RuntimeError: 失敗",
+                "captured {captured}"
+            );
+            assert_eq!(tracked, 0);
+        }
+    }
+
+    #[test]
+    fn a_child_that_wrote_nothing_or_missed_its_deadline_is_not_quoted() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        for (tag, rest, deadline, error) in [
+            (
+                "silent",
+                "exit 3\n",
+                Duration::from_secs(5),
+                "it exited with status 3",
+            ),
+            (
+                "hung",
+                "echo 'waiting — 待機' >&2\nsleep 600\n",
+                Duration::from_millis(200),
+                "it did not answer `call` within 0.2s",
+            ),
+        ] {
+            let root = tmp.path().join(tag);
+            std::fs::create_dir_all(&root).expect("mk a root per row");
+            let providers = installed(&root, &format!("#!/bin/sh\nIFS= read -r request\n{rest}"));
+            let (adapter, _) = adapter(&providers, deadline);
+            let end = adapter
+                .call("@acme/kanban", "note", vec![(None, text("x"))], &ctx(&root))
+                .expect("a result");
+            assert_eq!(end.error, error, "{tag}");
+        }
+    }
+
+    #[test]
+    fn a_scopes_child_that_dies_is_quoted_at_enter_and_at_exit() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let at_enter = installed(
+            &tmp.path().join("enter"),
+            "#!/bin/sh\nIFS= read -r request\necho 'no lock — 錠' >&2\nexit 4\n",
+        );
+        let (entering, _) = adapter(&at_enter, Duration::from_secs(5));
+        let Err(err) = entering.enter("@acme/kanban", "lock", lock_card(), &ctx(tmp.path())) else {
+            panic!("the scope was set up");
+        };
+        assert_eq!(
+            err,
+            "@acme/kanban.lock: it exited with status 4: no lock — 錠"
+        );
+
+        let at_exit = installed(
+            &tmp.path().join("exit"),
+            "#!/bin/sh\nIFS= read -r request\nprintf '%s\\n' '{\"ok\":true}'\n\
+             IFS= read -r request\necho 'lock lost — 失効' >&2\nexit 5\n",
+        );
+        let (leaving, groups) = adapter(&at_exit, Duration::from_secs(5));
+        let scope = leaving
+            .enter("@acme/kanban", "lock", lock_card(), &ctx(tmp.path()))
+            .unwrap_or_else(|err| panic!("the scope is set up: {err}"));
+        assert_eq!(
+            scope.exit(),
+            Err("@acme/kanban.lock teardown: it exited with status 5: lock lost — 失効".to_owned())
+        );
+        assert_eq!(groups.tracked_groups(), 0);
+    }
+
+    #[test]
+    fn a_jail_that_cannot_start_the_plugin_says_so_in_the_error() {
+        // The launcher stands in for bubblewrap: it is given the program it was to run, writes
+        // bubblewrap's words for one that is not there, and exits as it does.
+        struct NoProgram;
+        impl Confiner for NoProgram {
+            fn confine(&self, _: &ResolvedPolicy) -> Result<LaunchPlan, ConfinementError> {
+                let script = "echo \"bwrap: execvp $0: No such file or directory\" >&2; exit 1";
+                Ok(LaunchPlan {
+                    launcher: ["/bin/sh", "-c", script].map(str::to_owned).to_vec(),
+                    env: Vec::new(),
+                })
+            }
+        }
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let providers = installed(tmp.path(), "#!/bin/sh\n");
+        let groups = ChildProcessGroups::with_confiner(Box::new(NoProgram));
+        let adapter = PluginCallAdapter::new(&providers, importing(&[KANBAN]), groups)
+            .with_call_deadline(Duration::from_secs(5));
+        let record = record(tmp.path());
+        let end = adapter
+            .call_jailed(
+                "@acme/kanban",
+                "note",
+                vec![(None, text("x"))],
+                &record,
+                &record,
+            )
+            .expect("a result");
+        assert_eq!(
+            end.error,
+            format!(
+                "it exited with status 1: bwrap: execvp {}: No such file or directory",
+                tmp.path().join("@acme/kanban/bot").display()
+            )
+        );
+    }
+
+    #[test]
+    fn a_long_tail_is_masked_whole_and_cut_to_its_last_characters() {
+        let mask = Mask::default();
+        mask.add(SECRET);
+        assert_eq!(one_line(b"", &mask), "");
+        assert_eq!(one_line(b"  \n\n", &mask), "");
+        assert_eq!(one_line(b"raw \xFF\n", &mask), "raw \u{FFFD}");
+        let at_most = "界".repeat(TAIL_CHARS);
+        assert_eq!(one_line(at_most.as_bytes(), &mask), at_most);
+        // The cut falls inside the secret, which was masked before it.
+        let kept = "界".repeat(TAIL_CHARS - 2);
+        let long = format!("head {SECRET}{kept}\n");
+        assert_eq!(one_line(long.as_bytes(), &mask), format!("…**{kept}"));
     }
 
     #[test]
@@ -1393,6 +1614,20 @@ mod tests {
                 composed.hidden_working_dir.as_ref(),
                 Some(&ctx.working_dir),
                 "{composed:?}"
+            );
+            // The plugin's program is bound whatever the stack says, and nothing else of its
+            // folder.
+            let plugin_dir = tmp.path().join("@acme/kanban");
+            let of_plugin: Vec<_> = composed
+                .fs
+                .iter()
+                .filter(|(path, _)| path.starts_with(&plugin_dir))
+                .collect();
+            assert_eq!(
+                of_plugin,
+                [&(plugin_dir.join("bot"), FsMode::ReadOnly)],
+                "{:?}",
+                composed.fs
             );
             // The plugin's state directory is writable whatever the stack says, and it is the
             // only thing of the state root the child is given.
@@ -2265,6 +2500,60 @@ mod tests {
         assert!(!widened.network.reaches_nothing());
         assert_eq!(widened.env, ["HOME"]);
         assert_eq!(groups.tracked_groups(), 0);
+    }
+
+    #[test]
+    fn a_name_set_inside_the_jail_and_not_listed_is_refused_and_the_records_own_reaches_the_child()
+    {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let seen = tmp.path().join("seen");
+        let body = format!(
+            "#!/bin/sh\nIFS= read -r request\nprintf '%s\\n' \"$KANBAN_PROBE\" >> '{}'\n\
+             printf '%s\\n' '{{\"ok\":true}}'\n",
+            seen.display()
+        );
+        let providers = installed(tmp.path(), &body);
+        let (adapter, groups, confined) = recording(&providers, &[KANBAN]);
+        let mut record = record(tmp.path());
+        // What `env.vars` inside the block sets is in the sent context only.
+        let mut sent = record.clone();
+        sent.extra_env
+            .insert("KANBAN_PROBE".into(), "probe — 試験".into());
+
+        let refusal = |name: &str| {
+            format!(
+                "@acme/kanban.{name}: the environment variable KANBAN_PROBE is set inside the \
+                 jail and not listed in the jail's env, so no plugin gets it: list it there, or \
+                 set it around the jailed block"
+            )
+        };
+        let note = || vec![(None, text("x"))];
+        assert_eq!(
+            adapter.call_jailed("@acme/kanban", "note", note(), &sent, &record),
+            Err(refusal("note"))
+        );
+        let Err(err) = adapter.enter_jailed("@acme/kanban", "lock", lock_card(), &sent, &record)
+        else {
+            panic!("the scope was set up");
+        };
+        assert_eq!(err, refusal("lock"));
+        assert!(!seen.exists(), "nothing was spawned");
+        assert!(confined
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .is_empty());
+        assert_eq!(groups.tracked_groups(), 0);
+
+        // Set around the jailed block, the record holds it.
+        record.extra_env = sent.extra_env.clone();
+        let end = adapter
+            .call_jailed("@acme/kanban", "note", note(), &sent, &record)
+            .expect("a result");
+        assert!(end.ok, "{end:?}");
+        assert_eq!(
+            std::fs::read_to_string(&seen).expect("the child wrote what it saw"),
+            "probe — 試験\n"
+        );
     }
 
     #[test]

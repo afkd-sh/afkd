@@ -1903,6 +1903,7 @@ with env.vars({ CARGO_TERM_COLOR: "never", RUST_BACKTRACE: "1" }) {
 - Here the test output stays free of colour codes, and a panic prints its backtrace.
 - A service's `env` setting sets variables for every slot. Wrapping every slot in the same `with env.vars(…)` is a load error, as for a jail.
 - `env.get(name)` reads the daemon's own environment only, never an overlay.
+- A variable set only inside a `jailed` block reaches a plugin the daemon starts for the block only where the jail's `env` lists it. Set it around the block to reach the plugin ([applying a jail](reference.md#82-applying-a-jail)).
 
 Full rules: [`env`](reference.md#145-env), [the child environment](reference.md#174-the-child-environment).
 

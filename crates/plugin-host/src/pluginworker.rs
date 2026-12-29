@@ -31,7 +31,9 @@ use afkd_engine::worker::{RunOutcome, Worker, WorkerError, WorkerTask};
 use afkd_lang::schema::wire::read_json;
 use afkd_lang::schema::ValueType;
 use afkd_lang::{Entries, Float, Value};
-use afkd_system::{drain_capturing, source_prefix, ChildProcessGroups, SpawnSpec, SpawnStdio};
+use afkd_system::{
+    drain_capturing, source_prefix, Capture, ChildProcessGroups, SpawnSpec, SpawnStdio,
+};
 use afkd_wire::proto::MAX_LINE;
 
 use crate::jailed::{checked, Sent};
@@ -257,7 +259,8 @@ impl Worker for PluginWorker {
             ensure_state_dir(self.state_dir.as_deref()).map_err(|err| self.fault(err))?;
         // Structural grants a confining backend binds read-write without the policy naming
         // them: the task's own, and the plugin's state directory, which the request names and
-        // the task's list does not.
+        // the task's list does not. The program itself is bound read-only, so a jail's lists
+        // need not name the plugin's folder.
         let mut granted = task.granted_dirs.clone();
         granted.push(state_dir.clone());
         // Stdin is a pipe we must close; stdout the reply, stderr the debug channel.
@@ -265,6 +268,7 @@ impl Worker for PluginWorker {
             .current_dir(&task.working_dir)
             .granted_dirs(granted)
             .read_only_carveouts(task.read_only_carveouts.clone())
+            .read_only_paths(vec![self.exec.clone()])
             .envs(task.extra_env.clone())
             // What the composer late-binds a `@{run:scratch_dir}` policy path against.
             .sandbox_context(task.sandbox_context.clone())
@@ -304,7 +308,7 @@ impl Worker for PluginWorker {
                             .map(|(sink, prefix)| (sink.as_ref(), prefix.as_slice())),
                         LogStream::Stderr,
                         None,
-                        false,
+                        Capture::Nothing,
                     );
                 }
             });
@@ -477,8 +481,8 @@ impl Worker for PluginWorker {
         // The record's, whatever the body wrote.
         task.sandbox_context = record.run_context_map();
         task.scratch_dir = Some(record.scratch_dir.clone());
-        // `read_only_paths` pass as sent: `run` never gives them to its `SpawnSpec`, nor puts
-        // them in the envelope, so they reach no bind.
+        // The task's own `read_only_paths` pass as sent and still reach no bind: `run` binds
+        // only the plugin's executable, and puts none of them in the envelope.
         self.run(&task)
     }
 
@@ -1259,6 +1263,20 @@ role = "worker"
         assert!(composed
             .fs
             .contains(&(tmp.path().join("store"), FsMode::ReadWrite)));
+        // The plugin's program is bound whatever the task's stack says, and nothing else of
+        // its folder.
+        let plugin_dir = tmp.path().join("@local/linear");
+        let of_plugin: Vec<_> = composed
+            .fs
+            .iter()
+            .filter(|(path, _)| path.starts_with(&plugin_dir))
+            .collect();
+        assert_eq!(
+            of_plugin,
+            [&(plugin_dir.join("bot"), FsMode::ReadOnly)],
+            "{:?}",
+            composed.fs
+        );
         // The plugin's state directory is writable whatever the task's stack says.
         assert!(
             composed.fs.contains(&(

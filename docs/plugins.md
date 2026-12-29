@@ -962,7 +962,7 @@ slots make.
 - **Your claim race lives in `poll`.** If other agents take work from the same place, post
   your claim, let it settle for three seconds, re-read, and hand the unit over only if you
   won: a tracker can be slow to show a claim another client has just posted. That fits
-  comfortably inside the 60-second call deadline, so no call exists for it.
+  comfortably inside the 600-second call deadline, so no call exists for it.
 - **afkd keeps the watch.** You only report a unit's comments; afkd tracks which it has
   delivered, skips the ids in the unit's `seen` and anything written by its `self`, writes
   each new one into the running agent's brief, and gives the unit another round if a
@@ -1056,7 +1056,9 @@ the agent's `timeout` and, on expiry, ends your whole process group and records
 `cut_short` whatever you say afterwards. Accepting `cut_short` on the wire lets you
 *classify* a run you abandoned; it never lets you *enforce* the bound. Confinement is the
 same: the spawn goes through afkd's one chokepoint, so a jailed service wraps your
-plugin and everything it forks, and there is no opting out.
+plugin and everything it forks, and there is no opting out. The jail binds your executable
+and nothing else of your folder, as it does for
+[a child for one call](#a-child-for-one-call).
 
 ### A complete worker plugin
 
@@ -1245,7 +1247,11 @@ per call, nothing pooled:
 - **The calling service's confinement applies**, as to any `$` line it runs: the child
   starts in its `work_dir`, with its `env`, under its `jail` and any `jailed` block
   around the call. Your state directory is always writable.
-- **The 60-second call deadline applies**, and your stderr reaches the service log under
+- **A jail binds your executable**, read-only, whatever it lists, and nothing else of your
+  folder: a plugin that reads files beside it needs the folder in the jail's `read_only`. A
+  variable that only an `env.vars` inside a `jailed` block sets does not reach you unless the
+  jail's `env` lists it ([why](language/reference.md#82-applying-a-jail)).
+- **The 600-second call deadline applies**, and your stderr reaches the service log under
   the same `[<install name>:err]` tag a trigger child's does.
 - **Your settings file reaches it.** `settings` is your `plugins/@scope/name.afk`, typed by
   your manifest's `[config]` as a companion's `hello` settings are: defaults filled, a
@@ -2156,7 +2162,7 @@ The setup is an `enter` request and the teardown an `exit` request, each answere
   ended. The service log shows a line `✗ kanban.lock failed: @acme/kanban.lock teardown:
   <your error>` under the scope's own line, or `… teardown: the plugin refused to tear the
   scope down` when you send none.
-- **The 60-second call deadline applies to each request.** A missed reply to `enter` fails
+- **The 600-second call deadline applies to each request.** A missed reply to `enter` fails
   the run, and a missed reply to `exit` is logged as a failed teardown.
 
 ### Which child gets them
@@ -2263,7 +2269,9 @@ the action's result, handed to the hook as it is.
 
 A [child for one call](#a-child-for-one-call) faults no service. If it will not spawn, dies, writes a malformed or over-long reply, or misses the deadline, the call's
 result is false and names the problem, the child is ended, and nothing is latched: the
-next call starts a fresh one.
+next call starts a fresh one. One that dies before it answers is reported with the last
+lines it wrote to stderr, secrets masked, so say there why you are giving up; a jail that
+cannot start it says so the same way ([applying a jail](language/reference.md#82-applying-a-jail)).
 
 Every trigger failure **but a missed reply** is **terminal and latched**: the service
 lands crashed with a sentence naming the kind and the plugin — never a quiet "nothing to
