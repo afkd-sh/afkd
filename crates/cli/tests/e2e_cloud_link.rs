@@ -5133,14 +5133,22 @@ fn a_run_that_fails_while_the_link_is_down_reaches_the_server_once_it_is_back() 
             .as_array()
             .is_some_and(|problems| flaky_problem(problems).is_some())
     });
+    let failed_at = flaky_problem(
+        cloud_block(home.path())["problems"]
+            .as_array()
+            .expect("a list"),
+    )
+    .expect("status.json lists it")["at_ms"]
+        .as_u64()
+        .expect("a problem's time");
     let held = server.frames().len();
     assert!(
         flaky_problem(&last_problems(&server)).is_none(),
         "told while cut off"
     );
 
-    // Back, the first report on the new link holds it, dated before the link came back.
-    let back = now_ms();
+    // Back, the first report on the new link holds the failed run, dated as the machine dated
+    // it while cut off.
     server.unreachable(false);
     eventually_sent(home.path(), &server, "a report on the new link", || {
         server.frames()[held..]
@@ -5155,9 +5163,9 @@ fn a_run_that_fails_while_the_link_is_down_reaches_the_server_once_it_is_back() 
     let problem = flaky_problem(first["problems"].as_array().expect("a list"))
         .expect("the first report on the new link holds the failed run");
     assert_eq!(problem["what"], "flaky failed");
-    assert!(
-        problem["at_ms"].as_u64().is_some_and(|at| at < back),
-        "{problem} is dated before {back}"
+    assert_eq!(
+        problem["at_ms"], failed_at,
+        "{problem} keeps the time it was given while the link was down"
     );
     drain(daemon);
 }
