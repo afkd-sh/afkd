@@ -83,8 +83,9 @@ impl Inbox {
         Self(Source::Port(port))
     }
 
-    /// Whether a queue is attached. A provider reads this once before the spawn to choose a
-    /// CLI mode that can take mid-run input, a decision it cannot revisit.
+    /// Whether a queue is attached, which never changes for a handle. A provider reads this
+    /// before the spawn to choose a CLI mode that can take mid-run input, a decision it cannot
+    /// revisit.
     #[must_use]
     pub fn is_attached(&self) -> bool {
         !matches!(self.0, Source::Detached)

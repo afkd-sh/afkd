@@ -375,9 +375,9 @@ impl Worker for ClaudeWorker {
         // The session the task was sent on, else the `session` setting resolved against the
         // claim; `None` is a cold start. The resume-or-create decision is made here.
         let session = plan_session(cfg, task);
-        // An attached inbox means a producer may speak mid-run, the only reason to pay for a
-        // launch that stays open.
-        let delivery = if task.inbox.is_attached() {
+        // Stdin carries the prompt when a producer may speak mid-run, which needs a launch
+        // that stays open, or when the prompt is too long to be an argument.
+        let delivery = if task.inbox.is_attached() || !agent::fits_one_argument(&task.prompt) {
             PromptDelivery::Streamed
         } else {
             PromptDelivery::Positional
@@ -408,11 +408,11 @@ impl Worker for ClaudeWorker {
         // `--resume`, and on a miss respawns once under the same id in create mode. The miss
         // fails before any API call, so it costs no tokens.
         let collected = match &session {
-            None => self.spawn_and_collect(task, mk_args(None), delivery, Vec::new()),
+            None => self.spawn_and_collect(task, mk_args(None), delivery, Vec::new())?,
             Some(resume) => {
                 self.relocate_conversation(task, &resume.id);
                 let first =
-                    self.spawn_and_collect(task, mk_args(Some(resume)), delivery, Vec::new());
+                    self.spawn_and_collect(task, mk_args(Some(resume)), delivery, Vec::new())?;
                 if is_resume_miss(&first) {
                     let create = crate::args::SessionArgs {
                         mode: crate::args::SessionMode::Create,
@@ -421,7 +421,7 @@ impl Worker for ClaudeWorker {
                     };
                     // The missed spawn's pump drained messages into a child that never
                     // answered; the inbox cannot take them back, so the retry gets them.
-                    self.spawn_and_collect(task, mk_args(Some(&create)), delivery, first.taken)
+                    self.spawn_and_collect(task, mk_args(Some(&create)), delivery, first.taken)?
                 } else {
                     first
                 }
@@ -457,7 +457,7 @@ struct Collected {
     outcome: RunOutcome,
     stderr: String,
     /// The inbox messages this spawn's pump took, oldest first, which a resume miss hands
-    /// to its create-mode retry. Empty for a positional launch or a spawn that failed.
+    /// to its create-mode retry. Empty for a positional launch.
     taken: Vec<String>,
 }
 
@@ -560,13 +560,17 @@ impl ClaudeWorker {
     /// call it twice. It does not log stderr; the caller logs the final outcome only. A
     /// streamed launch writes `carried` right after the prompt, ahead of the inbox's
     /// messages; `Collected::taken` returns them with what the pump drained.
+    ///
+    /// # Errors
+    ///
+    /// [`WorkerError::Prepare`] when the CLI could not be launched.
     fn spawn_and_collect(
         &self,
         task: &WorkerTask,
         args: Vec<String>,
         delivery: PromptDelivery,
         carried: Vec<String>,
-    ) -> Collected {
+    ) -> Result<Collected, WorkerError> {
         let spec = self.spawn_spec(task, args, delivery);
 
         // The pump owns the child's stdin: it writes the prompt, relays the inbox, and
@@ -606,14 +610,7 @@ impl ClaudeWorker {
                     drain_beat.as_deref(),
                 )
             },
-        );
-        let Some(drained) = drained else {
-            return Collected {
-                outcome: RunOutcome::no_reply(),
-                stderr: String::new(),
-                taken: Vec::new(),
-            };
-        };
+        )?;
         // Under `stream-json` stdout is JSONL: feed only the terminal `result` line to
         // `classify`.
         let stdout = String::from_utf8_lossy(&drained.stdout);
@@ -625,13 +622,13 @@ impl ClaudeWorker {
             crate::stream::pending_background_tasks(&stdout),
         );
         // The caller decides on a resume miss and on the headless diagnostic.
-        Collected {
+        Ok(Collected {
             outcome,
             stderr: drained.stderr,
             // `launch` joined the feeder, so a pump that ran has already sent; a positional
             // launch has none.
             taken: taken_rx.try_recv().unwrap_or_default(),
-        }
+        })
     }
 }
 
@@ -970,17 +967,20 @@ mod tests {
         (dir, script)
     }
 
-    /// Runs `worker` on `task`, retrying past a transient `ETXTBSY` launch failure
-    /// (which the worker reports as `NoReply` after logging "could not launch"). That
-    /// race is a TEST artifact only: when one harness thread forks while another is
-    /// still holding a write fd to a freshly-written stub script, the exec sees the
-    /// file busy. The real `claude` is a stable installed binary, so production never
-    /// hits this — but a freshly-`chmod`'d stub under parallel tests can, so we retry.
+    /// Runs `worker` on `task`, retrying past a transient `ETXTBSY` launch failure, which is
+    /// an error holding `Text file busy`, or a bare `NoReply` when it is a fake confiner's
+    /// `exec` of the stub that hits it; any other error panics. That race is a TEST
+    /// artifact only: when one harness thread forks while another is still holding a write
+    /// fd to a freshly-written stub script, the exec sees the file busy. The real `claude`
+    /// is a stable installed binary, so production never hits this — but a
+    /// freshly-`chmod`'d stub under parallel tests can, so we retry.
     fn run_until_launched(worker: &ClaudeWorker, task: &WorkerTask) -> RunOutcome {
         for _ in 0..50 {
-            let outcome = worker.run(task).expect("run does not error");
-            if outcome != RunOutcome::no_reply() {
-                return outcome;
+            match worker.run(task) {
+                Ok(outcome) if outcome != RunOutcome::no_reply() => return outcome,
+                Ok(_) => {}
+                Err(err) if err.to_string().contains("Text file busy") => {}
+                Err(err) => panic!("run failed: {err}"),
             }
         }
         worker.run(task).expect("run does not error")
@@ -1481,8 +1481,8 @@ done"#,
         }
     }
 
-    /// A run with no inbox takes the positional path unchanged: nothing is written to
-    /// stdin at all, and the prompt rides in the argument vector as it always did.
+    /// A run with no inbox and a prompt that fits one argument takes the positional path:
+    /// nothing is written to stdin at all, and the prompt rides in the argument vector.
     #[test]
     fn a_run_without_an_inbox_still_launches_positionally() {
         let recdir = tempfile::TempDir::new().unwrap();
@@ -1503,6 +1503,81 @@ done"#,
             recorded(&record).is_empty(),
             "a positional launch writes nothing to its child's stdin"
         );
+    }
+
+    /// A multi-line unicode prompt of about 200 KiB, too long to be one argument.
+    fn long_prompt() -> String {
+        "レビューして ✓ \"quoted\" \\ back\n\n".repeat(5_000)
+    }
+
+    /// With no inbox, a prompt too long for one argument goes over stdin as one frame and
+    /// the pipe closes, so the session ends by itself after its reply: the stub exits only
+    /// at the end of its input.
+    #[test]
+    fn a_long_prompt_without_an_inbox_is_streamed_and_the_session_ends() {
+        let recdir = tempfile::TempDir::new().unwrap();
+        let record = recdir.path().join("frames.jsonl");
+        let (_stub_dir, stub) = streaming_stub(&record);
+        let prompt = long_prompt();
+        assert!(prompt.len() > 128 * 1024);
+        let task = WorkerTask::new("planner", "claude", &prompt, recdir.path());
+
+        let (sent, returned) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = sent.send(run_until_launched(&stub_worker(&stub), &task));
+        });
+        let outcome = returned
+            .recv_timeout(std::time::Duration::from_secs(30))
+            .expect("the session ends by itself");
+
+        assert!(
+            matches!(&outcome, RunOutcome::Finished { text, .. } if text == "done"),
+            "{outcome:?}"
+        );
+        assert_eq!(recorded(&record), vec![prompt]);
+    }
+
+    /// A resume that misses without reading a long prompt breaks the pump's write; the
+    /// create-mode retry still runs and gets the prompt whole.
+    #[test]
+    fn a_long_prompts_resume_miss_reaches_the_create_retry() {
+        let recdir = tempfile::TempDir::new().unwrap();
+        let record = recdir.path().join("frames.jsonl");
+        let (_stub_dir, stub) = resume_miss_stub(&record);
+        let prompt = long_prompt();
+        let task = WorkerTask {
+            session: Some("k".into()),
+            // The config dir inside the test's own dir keeps the conversation move hermetic.
+            extra_env: BTreeMap::from([(
+                "CLAUDE_CONFIG_DIR".to_owned(),
+                recdir.path().join("config").to_string_lossy().into_owned(),
+            )]),
+            ..WorkerTask::new("planner", "claude", &prompt, recdir.path())
+        };
+
+        let outcome = run_until_launched(&stub_worker(&stub), &task);
+
+        assert!(
+            matches!(outcome, RunOutcome::Finished { .. }),
+            "{outcome:?}"
+        );
+        assert_eq!(recorded(&record), vec![prompt]);
+    }
+
+    /// A launch the system refuses fails the run with the system's words.
+    #[test]
+    fn a_refused_launch_fails_the_run_with_the_systems_words() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let worker = ClaudeWorker::with_program("true", ChildProcessGroups::new(), BTreeMap::new());
+        // Over the cap on one environment string at any page size.
+        let task = WorkerTask {
+            extra_env: BTreeMap::from([("NOTES".to_owned(), "a".repeat(3 * 1024 * 1024))]),
+            ..WorkerTask::new("planner", "claude", "do the thing", dir.path())
+        };
+        let Err(err) = worker.run(&task) else {
+            panic!("the launch is refused");
+        };
+        assert!(err.to_string().contains("Argument list too long"), "{err}");
     }
 
     /// The production shape: a **confined** streamed launch. The task's confinement

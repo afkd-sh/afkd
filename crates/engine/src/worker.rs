@@ -283,7 +283,7 @@ pub enum WorkerError {
     #[error("{0}")]
     Unavailable(String),
     /// The provider could not set the task's run up, as a whole sentence: a reply schema
-    /// it could not write.
+    /// it could not write, or a CLI the system would not launch.
     #[error("{0}")]
     Prepare(String),
 }

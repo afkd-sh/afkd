@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::thread;
 
 use afkd_engine::log::{LogSink, LogStream};
-use afkd_engine::worker::WorkerTask;
+use afkd_engine::worker::{WorkerError, WorkerTask};
 
 use crate::piped::ChildInput;
 use crate::prefix::{drain_capturing, emit_line, source_prefix, Capture};
@@ -25,21 +25,37 @@ pub struct Drained {
     pub stderr: String,
 }
 
+/// The bytes Linux takes in one command line argument, its terminating NUL included: the
+/// kernel's `MAX_ARG_STRLEN` with 4 KiB pages, the smallest it has.
+const MAX_ARGUMENT_BYTES: usize = 128 * 1024;
+
+/// Whether `text` can be passed to a child as one command line argument on every Linux
+/// system. A longer text has to reach the child another way, such as over stdin.
+#[must_use]
+pub fn fits_one_argument(text: &str) -> bool {
+    // Strictly below, since the kernel counts the NUL.
+    text.len() < MAX_ARGUMENT_BYTES
+}
+
 /// Launches `spec` for `task` through `groups` and blocks until the child is reaped.
 /// `feed_stdin`, when stdin is piped, runs on its own thread; `drain_stdout` reads stdout
 /// on a drain thread and returns the bytes it kept, while stderr drains concurrently.
 /// What the child leaves behind is stopped once it has ended, its output read for at most
-/// [`DRAIN_GRACE`](crate::piped::DRAIN_GRACE) more. `None` when the spawn failed or
-/// `drain_stdout` panicked; the group is deregistered on every path after a successful
-/// spawn. A child its cgroup ceiling killed says so in the run's log, under the agent's
-/// stderr tag.
+/// [`DRAIN_GRACE`](crate::piped::DRAIN_GRACE) more. A panicked `drain_stdout` gives empty
+/// output; the group is deregistered on every path after a successful spawn. A child its
+/// cgroup ceiling killed says so in the run's log, under the agent's stderr tag.
+///
+/// # Errors
+///
+/// [`WorkerError::Prepare`] when the child could not be spawned, with the system's reason,
+/// which the daemon's log gets too.
 pub fn launch<D>(
     groups: &ChildProcessGroups,
     task: &WorkerTask,
     spec: &SpawnSpec,
     feed_stdin: Option<Box<dyn FnOnce(ChildInput) + Send>>,
     drain_stdout: D,
-) -> Option<Drained>
+) -> Result<Drained, WorkerError>
 where
     D: FnOnce(&mut dyn BufRead, Option<(&dyn LogSink, &[u8])>) -> Vec<u8> + Send + 'static,
 {
@@ -52,7 +68,10 @@ where
                 "afkd: could not launch worker for agent '{}': {err}",
                 task.agent_name
             );
-            return None;
+            return Err(WorkerError::Prepare(format!(
+                "could not launch {}: {err}",
+                task.worker_kind
+            )));
         }
     };
 
@@ -104,7 +123,7 @@ where
     // The engine bounds this against the deadline and stops the group on expiry, which
     // ends the child, and the drains soon after it.
     let _ = child.wait_exit();
-    let drained = drains.join().ok();
+    let (stdout, stderr) = drains.join().unwrap_or_default();
     let (_, oom) = groups.end(child);
     // The feeder's writes fail once the child has ended, even while a process that `end` could
     // not stop holds the pipe, so this does not wait on one.
@@ -115,7 +134,7 @@ where
         let line = format!("{}\n", oom.describe());
         emit_line(sink.as_ref(), &prefix, LogStream::Stderr, line.as_bytes());
     }
-    drained.map(|(stdout, stderr)| Drained {
+    Ok(Drained {
         stdout,
         stderr: String::from_utf8_lossy(&stderr).into_owned(),
     })
@@ -146,6 +165,56 @@ mod tests {
     use nix::unistd::Pid;
     use std::io::{ErrorKind, Write as _};
     use std::time::{Duration, Instant};
+
+    /// Launches `spec` for a `claude` task, keeping its stdout.
+    fn launch_claude(spec: &SpawnSpec) -> Result<Drained, WorkerError> {
+        let task = WorkerTask::new("レビュアー", "claude", "review the diff", "/");
+        launch(&ChildProcessGroups::new(), &task, spec, None, |out, _| {
+            let mut kept = Vec::new();
+            let _ = out.read_to_end(&mut kept);
+            kept
+        })
+    }
+
+    /// The longest text that fits one argument launches as one, and one byte more does not
+    /// fit. The measure is bytes, not characters.
+    #[test]
+    fn the_longest_fitting_argument_launches_and_one_byte_more_does_not_fit() {
+        let longest = "a".repeat(128 * 1024 - 1);
+        assert!(fits_one_argument(&longest));
+        assert!(!fits_one_argument(&format!("{longest}a")));
+        // 65536 characters of two bytes each.
+        assert!(!fits_one_argument(&"é".repeat(64 * 1024)));
+        let spec = SpawnSpec::new("true")
+            .arg(longest)
+            .stdio(crate::subprocess::SpawnStdio::PipedCapture);
+        launch_claude(&spec).expect("launched");
+    }
+
+    /// A launch the system refuses is an error naming the CLI, with the system's words.
+    #[test]
+    fn a_refused_launch_says_why() {
+        let cases = [
+            // Over the cap at any page size.
+            (
+                SpawnSpec::new("true").arg("a".repeat(3 * 1024 * 1024)),
+                std::io::Error::from_raw_os_error(libc::E2BIG),
+            ),
+            (
+                SpawnSpec::new("/nonexistent/claude"),
+                std::io::Error::from_raw_os_error(libc::ENOENT),
+            ),
+        ];
+        for (spec, system) in cases {
+            let spec = spec.stdio(crate::subprocess::SpawnStdio::PipedCapture);
+            let Err(err) = launch_claude(&spec) else {
+                panic!("the launch is refused: {system}");
+            };
+            let err = err.to_string();
+            assert!(err.contains("could not launch claude: "), "{err}");
+            assert!(err.contains(&system.to_string()), "{err}");
+        }
+    }
 
     /// An agent that leaves a process in a session of its own, holding its output open, does
     /// not hold the launch, and its scope's end takes the process.

@@ -26,7 +26,7 @@ use std::time::{Duration, Instant};
 
 use afkd_codex::{CodexAgentConfig, CodexWorker, SessionStore, WORKER_KIND};
 use afkd_engine::process::ProcessGroups;
-use afkd_engine::worker::{RunOutcome, Worker, WorkerTask};
+use afkd_engine::worker::{RunOutcome, Worker, WorkerError, WorkerTask};
 use afkd_system::ChildProcessGroups;
 
 /// The documented terminal event a successful stub prints — the same literal the
@@ -53,23 +53,26 @@ fn shell_stub(body: &str) -> (tempfile::TempDir, std::path::PathBuf) {
     (dir, script)
 }
 
-/// Runs `worker` on `task`, retrying past a transient `ETXTBSY` launch race (a
-/// freshly-`chmod`'d stub can see the file busy under parallel tests; the real
-/// `codex` never does). An `ETXTBSY` spawn fails before exec, so it writes no argv
-/// line — the log stays clean across retries.
+/// Runs `worker` on `task`, retrying past a transient `ETXTBSY` launch race, an error
+/// holding `Text file busy` (a freshly-`chmod`'d stub can see the file busy under parallel
+/// tests; the real `codex` never does); any other error panics.
+/// An `ETXTBSY` spawn fails before exec, so it writes no argv line — the log stays clean
+/// across retries.
 fn run_until_finished(worker: &CodexWorker, task: &WorkerTask) -> RunOutcome {
     for _ in 0..50 {
         // Bound the wall-clock per attempt so a wedged reaper fails loud, not hangs.
-        let outcome = std::thread::scope(|s| {
+        let result = std::thread::scope(|s| {
             let (tx, rx) = mpsc::channel();
             s.spawn(move || {
-                let _ = tx.send(worker.run(task).expect("run does not error"));
+                let _ = tx.send(worker.run(task));
             });
             rx.recv_timeout(Duration::from_secs(20))
                 .expect("worker hung")
         });
-        if outcome != RunOutcome::no_reply() {
-            return outcome;
+        match result {
+            Ok(outcome) => return outcome,
+            Err(err) if err.to_string().contains("Text file busy") => {}
+            Err(err) => panic!("run failed: {err}"),
         }
     }
     worker.run(task).expect("run does not error")
@@ -397,13 +400,126 @@ fi"#,
     }
 }
 
+/// A multi-line unicode prompt of about 200 KiB, too long to be one argument.
+fn long_prompt() -> String {
+    "レビューして ✓ \"quoted\" \\ back\n\n".repeat(5_000)
+}
+
+/// A stub that logs its argv to `log`, reads stdin to its end into `read` when its argv
+/// ends in `-`, and then completes a turn in [`FRESH_ID`]. With `pruned`, a `resume` reads
+/// stdin the same way and then misses as codex does, so `read` gets every spawn's input.
+fn stdin_stub(
+    log: &std::path::Path,
+    read: &std::path::Path,
+    pruned: bool,
+) -> (tempfile::TempDir, std::path::PathBuf) {
+    let miss = if pruned {
+        r#"case " $* " in
+  *" resume "*) echo 'Error: thread/resume: no rollout found for thread id stale-pruned-id' >&2; exit 1 ;;
+esac"#
+    } else {
+        ""
+    };
+    shell_stub(&format!(
+        r#"echo "$@" >> '{log}'
+for last in "$@"; do :; done
+[ "$last" = - ] && cat >> '{read}'
+{miss}
+printf '%s\n' '{{"type":"thread.started","thread_id":"{FRESH_ID}"}}' '{AGENT_MESSAGE}' '{TURN_COMPLETED}'"#,
+        log = log.display(),
+        read = read.display(),
+    ))
+}
+
+#[test]
+fn a_long_prompt_goes_over_stdin() {
+    // Too long for one argument, the prompt is replaced by `-` and written to stdin, which
+    // is then closed: the stub answers only at the end of its input.
+    let dir = tempfile::TempDir::new().expect("tempdir");
+    let log = dir.path().join("argv.log");
+    let read = dir.path().join("stdin");
+    let store = dir.path().join("codex-sessions.json");
+    let (_stub_dir, stub) = stdin_stub(&log, &read, false);
+    let prompt = long_prompt();
+    assert!(prompt.len() > 128 * 1024);
+    let task = WorkerTask {
+        prompt: prompt.clone(),
+        ..session_task(dir.path())
+    };
+
+    let outcome = run_until_finished(&worker_with(&stub, None, &store), &task);
+
+    assert!(
+        matches!(&outcome, RunOutcome::Finished { text, .. } if text == "yes\n\nsafe to ship — renames `ünï` ✓"),
+        "{outcome:?}"
+    );
+    let lines = argv_lines(&log);
+    assert!(lines.len() == 1 && lines[0].ends_with(" -- -"), "{lines:?}");
+    assert_eq!(std::fs::read_to_string(&read).expect("stdin"), prompt);
+}
+
+#[test]
+fn a_pruned_conversation_gets_a_long_prompt_on_both_spawns() {
+    let dir = tempfile::TempDir::new().expect("tempdir");
+    let log = dir.path().join("argv.log");
+    let read = dir.path().join("stdin");
+    let store = dir.path().join("codex-sessions.json");
+    std::fs::write(&store, "{\n  \"svc/bot/card-42\": \"stale-pruned-id\"\n}\n").expect("seed");
+    let (_stub_dir, stub) = stdin_stub(&log, &read, true);
+    let prompt = long_prompt();
+    let task = WorkerTask {
+        prompt: prompt.clone(),
+        ..session_task(dir.path())
+    };
+
+    let worker = worker_with(&stub, Some("@{run:thread}"), &store);
+    let outcome = run_until_finished(&worker, &task);
+
+    assert!(
+        matches!(&outcome, RunOutcome::Finished { session: Some(id), .. } if id == FRESH_ID),
+        "{outcome:?}"
+    );
+    let lines = argv_lines(&log);
+    let [resumed, cold] = &lines[..] else {
+        panic!("a resume and a respawn: {lines:?}");
+    };
+    assert!(
+        resumed.ends_with(" resume stale-pruned-id -- -"),
+        "{lines:?}"
+    );
+    assert!(
+        cold.ends_with(" -- -") && !cold.contains(" resume "),
+        "{lines:?}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&read).expect("stdin"),
+        prompt.repeat(2)
+    );
+}
+
+#[test]
+fn a_missing_program_fails_the_run_with_the_systems_words() {
+    let dir = tempfile::TempDir::new().expect("tempdir");
+    let store = dir.path().join("codex-sessions.json");
+    let worker = worker_with(&dir.path().join("no-such-codex"), None, &store);
+    let Err(err) = worker.run(&session_task(dir.path())) else {
+        panic!("the launch is refused");
+    };
+    assert!(
+        err.to_string()
+            .starts_with("could not launch codex: No such file or directory"),
+        "{err}"
+    );
+}
+
 /// Runs `worker` on `task` on its own thread and plays the engine's deadline: the stop
 /// is re-issued until the run returns, since the child needs a moment to be registered.
+/// Returns what the run returned, so the caller can retry a launch that failed.
 fn run_until_stopped(
     process_groups: &ChildProcessGroups,
     worker: CodexWorker,
     task: WorkerTask,
-) -> RunOutcome {
+) -> Result<RunOutcome, WorkerError> {
     let token = task.run_token.clone();
     let (tx, rx) = mpsc::channel();
     let lane = std::thread::spawn(move || {
@@ -413,7 +529,7 @@ fn run_until_stopped(
     let outcome = loop {
         process_groups.kill_group(&token);
         match rx.recv_timeout(Duration::from_millis(200)) {
-            Ok(outcome) => break outcome.expect("run does not error"),
+            Ok(outcome) => break outcome,
             Err(mpsc::RecvTimeoutError::Timeout) => assert!(
                 started.elapsed() < Duration::from_secs(20),
                 "the group stop never reached the child: the worker is still running"
@@ -458,7 +574,11 @@ printf '%s\n' '{{"type":"thread.started","thread_id":"{FRESH_ID}"}}' '{TURN_COMP
             Some("@{run:thread}"),
             &store,
         );
-        outcome = run_until_stopped(&process_groups, worker, session_task(dir.path()));
+        match run_until_stopped(&process_groups, worker, session_task(dir.path())) {
+            Ok(stopped) => outcome = stopped,
+            Err(err) if err.to_string().contains("Text file busy") => continue,
+            Err(err) => panic!("run failed: {err}"),
+        }
         if !argv_lines(&log).is_empty() {
             break;
         }

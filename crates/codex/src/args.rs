@@ -9,12 +9,17 @@ use afkd_engine::tools::ToolMount;
 
 use crate::settings::CodexAgentConfig;
 
+/// The prompt argument that has `codex exec`, resumed or not, read the prompt from stdin to
+/// its end (0.154.0 docs and source).
+pub(crate) const PROMPT_ON_STDIN: &str = "-";
+
 /// Builds the `codex` argument vector for a run, continuing thread `resume` when `Some`:
 /// `codex exec --json --sandbox danger-full-access -c approval_policy=never
 /// --skip-git-repo-check [-c mcp_servers.afkd.command=<c> -c mcp_servers.afkd.args=<a>]
 /// [--output-schema <file>] [--model <m>] [-c model_reasoning_effort=<e>] [resume <id>] --
 /// <prompt>`, where `tools` is the server of the procs the agent may call (reference §7.6)
-/// and `schema_file` holds a typed agent's reply schema.
+/// and `schema_file` holds a typed agent's reply schema. A prompt the caller writes to
+/// stdin instead is passed as [`PROMPT_ON_STDIN`].
 ///
 /// `resume` is a subcommand of `exec` with options of its own, `--sandbox` not among them,
 /// so `resume <id>` comes after every option, just before `--`: codex 0.154.0 parses that

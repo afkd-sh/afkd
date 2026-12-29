@@ -1,7 +1,9 @@
 //! The stdin pump: the half of a streamed launch that speaks, and the rule for when the
 //! conversation is over. A streamed CLI reads messages off stdin until the pipe closes, so
 //! the agent falling silent is a turn boundary, not the end: write what is waiting, and
-//! close the pipe at the first boundary past the last message where nothing is.
+//! close the pipe at the first boundary past the last message where nothing is. A run
+//! without an inbox streams only a prompt too long for one argument, and its pipe closes
+//! once that is written.
 //!
 //! The race that leaves is deliberate: a message landing between the final drain and the
 //! close stays in the inbox, since holding a finished agent open against someone still
@@ -90,7 +92,9 @@ impl TurnBeat {
 
 /// Drives one streamed launch's stdin: delivers `prompt`, then the `carried` messages, then
 /// relays the inbox, and closes the pipe at the first turn boundary after its last write
-/// that finds nothing new to say.
+/// that finds nothing new to say. A detached inbox has no one to speak, so the pipe closes
+/// as soon as the prompt is written, and `carried` comes back unwritten; a run without an
+/// inbox carries nothing.
 ///
 /// Returns every message it took, oldest first: `carried`, then what it drained from the
 /// inbox, whether written or left unwritten when a write failed. A resume miss hands that
@@ -106,7 +110,7 @@ pub(crate) fn pump(
     prompt: &str,
     carried: Vec<String>,
 ) -> Vec<String> {
-    if write_message(&mut stdin, prompt).is_err() {
+    if write_message(&mut stdin, prompt).is_err() || !inbox.is_attached() {
         return carried;
     }
     let mut taken = carried;
@@ -298,6 +302,29 @@ mod tests {
                 .count();
             assert_eq!(physical, texts.len(), "one physical line per message");
         }
+    }
+
+    /// With no inbox there is no one to speak, so the pump does not wait for a turn
+    /// boundary: the prompt is the only frame and the pipe closes at once.
+    #[test]
+    fn a_detached_inbox_closes_the_pipe_once_the_prompt_is_written() {
+        // A beat that never ticks, so waiting on it would not return in a test's lifetime.
+        let beat = TurnBeat {
+            tick: Duration::from_secs(3600),
+            ..Default::default()
+        };
+        let pipe = Pipe::default();
+        let (sent, returned) = std::sync::mpsc::channel();
+        let pumped = pipe.clone();
+        std::thread::spawn(move || {
+            let taken = pump(pumped, &beat, &Inbox::default(), "start ✓", Vec::new());
+            let _ = sent.send(taken);
+        });
+        let taken = returned
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the pump returns");
+        assert_eq!(taken, Vec::<String>::new());
+        assert_eq!(pipe.texts(), vec!["start ✓"]);
     }
 
     /// The real shape: the pump is already waiting when a producer pushes mid-turn,

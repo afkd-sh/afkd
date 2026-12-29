@@ -40,11 +40,13 @@ pub(crate) struct SessionArgs {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PromptDelivery {
     /// The prompt is the trailing positional argument, after `--`, and the launch is a
-    /// monologue. Every run without an attached inbox takes this path.
+    /// monologue. A run without an attached inbox takes this path when its prompt fits one
+    /// argument.
     Positional,
-    /// The prompt is the first stdin message in `stream-json` framing and the pipe stays
-    /// open, so further messages join the conversation at the next tool boundary; the session
-    /// ends when the pipe closes. Only for a run with an inbox.
+    /// The prompt is the first stdin message in `stream-json` framing, and the session ends
+    /// when the pipe closes. With an inbox the pipe stays open, so further messages join the
+    /// conversation at the next tool boundary; without one, for a prompt too long to be an
+    /// argument, it closes once the prompt is written.
     Streamed,
 }
 

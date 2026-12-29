@@ -6,7 +6,7 @@
 
 use std::borrow::Cow;
 use std::collections::BTreeMap;
-use std::io::BufRead;
+use std::io::{BufRead, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicU64;
 use std::sync::Arc;
@@ -17,9 +17,9 @@ use afkd_engine::readiness::{DeclaresHostNeeds, HostRequirement};
 use afkd_engine::worker::{RunOutcome, Worker, WorkerError, WorkerTask};
 use afkd_lang::ReplyShape;
 use afkd_system::agent::{self, emit_rendered};
-use afkd_system::{ChildProcessGroups, SpawnSpec, SpawnStdio};
+use afkd_system::{ChildInput, ChildProcessGroups, SpawnSpec, SpawnStdio};
 
-use crate::args::build_args;
+use crate::args::{build_args, PROMPT_ON_STDIN};
 use crate::settings::CodexAgentConfig;
 use crate::store::SessionStore;
 
@@ -263,10 +263,17 @@ impl Worker for CodexWorker {
                     (home, None)
                 }
             };
+        // A prompt too long to be an argument goes over stdin, on every spawn of the run.
+        let on_stdin = !agent::fits_one_argument(&task.prompt);
+        let prompt = if on_stdin {
+            PROMPT_ON_STDIN
+        } else {
+            &task.prompt
+        };
         let mk_args = |resume: Option<&str>| {
             build_args(
                 cfg,
-                &task.prompt,
+                prompt,
                 resume,
                 task.tools.as_ref(),
                 schema_file.as_deref(),
@@ -276,11 +283,12 @@ impl Worker for CodexWorker {
         // A resume whose conversation was pruned respawns once, cold.
         let (home, grant) = (home.as_deref(), grant.as_deref());
         let collected = match &resume {
-            None => self.spawn_and_collect(task, mk_args(None), home, grant),
+            None => self.spawn_and_collect(task, mk_args(None), home, grant, on_stdin)?,
             Some(resume) => {
-                let first = self.spawn_and_collect(task, mk_args(Some(resume)), home, grant);
+                let first =
+                    self.spawn_and_collect(task, mk_args(Some(resume)), home, grant, on_stdin)?;
                 if is_resume_miss(&first) {
-                    self.spawn_and_collect(task, mk_args(None), home, grant)
+                    self.spawn_and_collect(task, mk_args(None), home, grant, on_stdin)?
                 } else {
                     first
                 }
@@ -367,9 +375,8 @@ struct Collected {
 }
 
 /// Whether a resume attempt missed because its conversation was pruned: no reply, and
-/// codex's own [`RESUME_MISS`] on stderr. A bare `NoReply` (a stop, a deadline, a launch
-/// failure) must not respawn, since a second spawn would run unbounded and overwrite
-/// the live id.
+/// codex's own [`RESUME_MISS`] on stderr. A bare `NoReply` (a stop, a deadline) must not
+/// respawn, since a second spawn would run unbounded and overwrite the live id.
 fn is_resume_miss(c: &Collected) -> bool {
     matches!(c.outcome, RunOutcome::NoReply { .. }) && c.stderr.contains(RESUME_MISS)
 }
@@ -427,14 +434,20 @@ impl CodexWorker {
 
     /// Spawns `args` with `home` as `CODEX_HOME` and `grant`, when given, beside the task's
     /// granted dirs, drains, reaps and classifies, self-contained so the session dispatch can
-    /// call it twice. It does not log stderr.
+    /// call it twice. It does not log stderr. With `on_stdin`, the task's prompt is written
+    /// to the child's stdin, which is then closed; otherwise stdin is null.
+    ///
+    /// # Errors
+    ///
+    /// [`WorkerError::Prepare`] when the CLI could not be launched.
     fn spawn_and_collect(
         &self,
         task: &WorkerTask,
         args: Vec<String>,
         home: Option<&Path>,
         grant: Option<&Path>,
-    ) -> Collected {
+        on_stdin: bool,
+    ) -> Result<Collected, WorkerError> {
         let granted = task
             .granted_dirs
             .iter()
@@ -462,7 +475,22 @@ impl CodexWorker {
             .envs(task.extra_env.clone())
             // The run context a deferred `@{run:scratch_dir}` path late-binds against.
             .sandbox_context(task.sandbox_context.clone())
-            .stdio(SpawnStdio::PipedCapture);
+            // A prompt on stdin needs a pipe afkd writes; otherwise null stdin.
+            .stdio(if on_stdin {
+                SpawnStdio::PipedDuplex
+            } else {
+                SpawnStdio::PipedCapture
+            });
+
+        // Codex reads stdin to its end, which comes when the closure drops the pipe.
+        let feed = on_stdin.then(|| {
+            let prompt = task.prompt.clone();
+            let feed: Box<dyn FnOnce(ChildInput) + Send> = Box::new(move |mut stdin| {
+                // A write fails only once the child has gone, and stdout says how it ended.
+                let _unused = stdin.write_all(prompt.as_bytes());
+            });
+            feed
+        });
 
         // With a trace handle, stdout is projected live into item nodes under this agent's
         // node, and only a line that is not an event reaches the log; stderr streams verbatim.
@@ -471,7 +499,7 @@ impl CodexWorker {
             &self.process_groups,
             task,
             &spec,
-            None,
+            feed,
             move |out, capture| {
                 drain_decoding(
                     out,
@@ -479,14 +507,7 @@ impl CodexWorker {
                     trace.as_ref().map(|handle| (handle, trace_parent)),
                 )
             },
-        );
-        let Some(drained) = drained else {
-            return Collected {
-                outcome: RunOutcome::no_reply(),
-                thread_id: None,
-                stderr: String::new(),
-            };
-        };
+        )?;
         // Stdout is JSONL: feed only the terminal turn event to `classify`, fill a finished
         // run's text from the stream, and read the conversation id.
         let stdout = String::from_utf8_lossy(&drained.stdout);
@@ -494,11 +515,11 @@ impl CodexWorker {
         if let RunOutcome::Finished { text, .. } = &mut outcome {
             *text = crate::stream::final_message(&stdout).unwrap_or_default();
         }
-        Collected {
+        Ok(Collected {
             outcome,
             thread_id: crate::stream::thread_id(&stdout),
             stderr: drained.stderr,
-        }
+        })
     }
 }
 
@@ -621,17 +642,20 @@ mod tests {
         )
     }
 
-    /// Runs `worker` on `task`, retrying past a transient `ETXTBSY` launch failure
-    /// (which the worker reports as `NoReply` after logging "could not launch"). That
-    /// race is a TEST artifact only: when one harness thread forks while another is
-    /// still holding a write fd to a freshly-written stub script, the exec sees the
-    /// file busy. The real `codex` is a stable installed binary, so production never
-    /// hits this — but a freshly-`chmod`'d stub under parallel tests can, so we retry.
+    /// Runs `worker` on `task`, retrying past a transient `ETXTBSY` launch failure, which is
+    /// an error holding `Text file busy`, or a bare `NoReply` when it is a fake confiner's
+    /// `exec` of the stub that hits it; any other error panics. That race is a TEST
+    /// artifact only: when one harness thread forks while another is still holding a write
+    /// fd to a freshly-written stub script, the exec sees the file busy. The real `codex`
+    /// is a stable installed binary, so production never hits this — but a
+    /// freshly-`chmod`'d stub under parallel tests can, so we retry.
     fn run_until_launched(worker: &CodexWorker, task: &WorkerTask) -> RunOutcome {
         for _ in 0..50 {
-            let outcome = worker.run(task).expect("run does not error");
-            if outcome != RunOutcome::no_reply() {
-                return outcome;
+            match worker.run(task) {
+                Ok(outcome) if outcome != RunOutcome::no_reply() => return outcome,
+                Ok(_) => {}
+                Err(err) if err.to_string().contains("Text file busy") => {}
+                Err(err) => panic!("run failed: {err}"),
             }
         }
         worker.run(task).expect("run does not error")
@@ -748,8 +772,7 @@ mod tests {
     #[test]
     fn is_resume_miss_only_for_no_reply_with_the_marker() {
         // A miss is codex's own marker on stderr of a run with no reply. A bare
-        // `NoReply` (a stop, a deadline, a launch failure) is not one, and a finished
-        // run never is.
+        // `NoReply` (a stop, a deadline) is not one, and a finished run never is.
         let collected = |outcome: RunOutcome, stderr: &str| Collected {
             outcome,
             thread_id: None,
@@ -766,7 +789,7 @@ mod tests {
         let stopped = collected(RunOutcome::no_reply(), "");
         assert!(
             !is_resume_miss(&stopped),
-            "NoReply with empty stderr (a stop, a deadline, a launch failure) is not a miss"
+            "NoReply with empty stderr (a stop, a deadline) is not a miss"
         );
         let unrelated = collected(
             RunOutcome::NoReply {

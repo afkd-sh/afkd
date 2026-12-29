@@ -55,9 +55,10 @@ pub enum SpawnStdio {
     /// Piped stdout and stderr streamed line by line into the run's
     /// [`LogSink`](afkd_engine::log::LogSink), stdin inherited: the shell command path.
     PipedStreaming,
-    /// All three piped, stdin a pipe the caller writes: the worker launch when the run
-    /// carries an inbox. The caller must close stdin, since the child waits on EOF and would
-    /// otherwise hang past the run.
+    /// All three piped, stdin a pipe the caller writes: the worker launch that sends its
+    /// prompt there, for a run with an inbox or a prompt too long to be an argument. The
+    /// caller must close stdin, since the child waits on EOF and would otherwise hang past
+    /// the run.
     PipedDuplex,
     /// Null stdin and stdout, stderr inherited: a jail's child, which talks over its channel
     /// and whose own diagnostics reach the daemon's log.

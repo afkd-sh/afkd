@@ -43,23 +43,26 @@ fn shell_stub(body: &str) -> (tempfile::TempDir, std::path::PathBuf) {
     (dir, script)
 }
 
-/// Runs `worker` on `task`, retrying past a transient `ETXTBSY` launch race (a
-/// freshly-`chmod`'d stub can see the file busy under parallel tests; the real
-/// `claude` never does). An `ETXTBSY` spawn fails before exec, so it writes no argv
-/// line — the log stays clean across retries.
+/// Runs `worker` on `task`, retrying past a transient `ETXTBSY` launch race, an error
+/// holding `Text file busy` (a freshly-`chmod`'d stub can see the file busy under parallel
+/// tests; the real `claude` never does); any other error panics.
+/// An `ETXTBSY` spawn fails before exec, so it writes no argv line — the log stays clean
+/// across retries.
 fn run_until_finished(worker: &ClaudeWorker, task: &WorkerTask) -> RunOutcome {
     for _ in 0..50 {
         // Bound the wall-clock per attempt so a wedged reaper fails loud, not hangs.
-        let outcome = std::thread::scope(|s| {
+        let result = std::thread::scope(|s| {
             let (tx, rx) = mpsc::channel();
             s.spawn(move || {
-                let _ = tx.send(worker.run(task).expect("run does not error"));
+                let _ = tx.send(worker.run(task));
             });
             rx.recv_timeout(Duration::from_secs(20))
                 .expect("worker hung")
         });
-        if outcome != RunOutcome::no_reply() {
-            return outcome;
+        match result {
+            Ok(outcome) => return outcome,
+            Err(err) if err.to_string().contains("Text file busy") => {}
+            Err(err) => panic!("run failed: {err}"),
         }
     }
     worker.run(task).expect("run does not error")

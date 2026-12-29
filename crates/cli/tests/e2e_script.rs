@@ -866,27 +866,36 @@ const CLAUDE_AUTH_FAILURE: &str =
 /// The reason codex gives for a turn its API refused.
 const CODEX_UNAUTHORIZED: &str = r#"unexpected status 401 Unauthorized: {"error":{"message":"Incorrect API key provided: sk-proj-****Qx7w. You can find your API key at https://platform.openai.com/account/api-keys.","type":"invalid_request_error","code":"invalid_api_key"}}"#;
 
+/// Plants `bin/{kind}` in `place`, a stub CLI whose body after the `--version` probe is
+/// `answer`, and returns a `PATH` with it first.
+fn path_with_cli(place: &Place, kind: &str, answer: &str) -> String {
+    let stub = place.write_executable(
+        &format!("bin/{kind}"),
+        &format!(
+            "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo \"afkd-stub-{kind} 0.0.0\"; exit 0; fi\n{answer}"
+        ),
+    );
+    format!(
+        "{}:{}",
+        stub.parent().expect("the stub has a dir").display(),
+        std::env::var("PATH").unwrap_or_default()
+    )
+}
+
 /// Runs a script whose `kind` agent is answered by a stub `kind` CLI printing `lines`, and
 /// returns the script's stdout, its call's `Err` message, with its stderr.
 fn reply_error_from(kind: &str, lines: &[String]) -> (String, String) {
     let place = Place::new();
-    let mut body = format!(
-        "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo \"afkd-stub-{kind} 0.0.0\"; exit 0; fi\n"
-    );
+    let mut answer = String::new();
     for line in lines {
-        let _ = writeln!(body, "printf '%s\\n' '{line}'");
+        let _ = writeln!(answer, "printf '%s\\n' '{line}'");
     }
-    let stub = place.write_executable(&format!("bin/{kind}"), &body);
+    let path = path_with_cli(&place, kind, &answer);
     let script = place.write(
         "ask.afk",
         &format!(
             "import \"ai:{kind}\"\n\nbot :: agent({kind})\n\nmain :: proc(args: list[str]) {{\n  jailed unconfined {{\n    match ask bot(\"List the first three primes.\") {{\n      Ok(_) => $ echo finished\n      Err(e) => $ echo #{{e.message}}\n    }}\n  }}\n}}\n"
         ),
-    );
-    let path = format!(
-        "{}:{}",
-        stub.parent().expect("the stub has a dir").display(),
-        std::env::var("PATH").unwrap_or_default()
     );
     let out = place.run_with_env(
         &[script.to_str().expect("a UTF-8 script path")],
@@ -963,6 +972,104 @@ fn an_agent_that_got_no_reply_says_why() {
     assert_eq!(stdout, "no reply\n", "stderr=\n{stderr}");
 }
 
+#[test]
+fn a_script_s_agents_take_a_prompt_too_long_for_one_argument() {
+    // A script's run has no inbox, and its prompt holds a file of about 230 kB, too long
+    // for one argument. Each stub CLI reads its stdin to the end before it answers, so its
+    // reply also shows that afkd closed the pipe.
+    let place = Place::new();
+    let docs = "説明書の一行 ✓ \"quoted\" \\ back\n".repeat(6_000);
+    assert!(docs.len() > 200_000);
+    place.write("docs.md", &docs);
+    let claude_read = place.files.path().join("claude.stdin");
+    let codex_read = place.files.path().join("codex.stdin");
+    let result = serde_json::json!({
+        "type": "result", "subtype": "success", "is_error": false,
+        "result": "claude read it", "num_turns": 1,
+    });
+    path_with_cli(
+        &place,
+        "claude",
+        &format!(
+            "cat > '{}'\nprintf '%s\\n' '{result}'\n",
+            claude_read.display()
+        ),
+    );
+    let message = serde_json::json!({
+        "type": "item.completed",
+        "item": {"id": "item_1", "type": "agent_message", "text": "codex read it"},
+    });
+    let path = path_with_cli(
+        &place,
+        "codex",
+        &format!(
+            "cat > '{}'\nprintf '%s\\n' '{message}' '{{\"type\":\"turn.completed\"}}'\n",
+            codex_read.display()
+        ),
+    );
+    let script = place.write(
+        "review.afk",
+        r#"import "ai:claude"
+import "ai:codex"
+import "std:fs" as fs
+import "std:io"
+
+first :: agent(claude)
+second :: agent(codex)
+
+main :: proc() {
+  jailed unconfined {
+    docs := ok(fs.read_file("docs.md")) ?? ""
+    match ask first(docs) {
+      Ok(reply) => io.println(reply)
+      Err(e) => fail(e.message)
+    }
+    match ask second(docs) {
+      Ok(reply) => io.println(reply)
+      Err(e) => fail(e.message)
+    }
+  }
+}
+"#,
+    );
+
+    let out = place.run_with_env(&[script.to_str().unwrap()], &[("PATH", &path)]);
+
+    assert_eq!(out.status.code(), Some(0), "stderr=\n{}", text(&out.stderr));
+    assert_eq!(text(&out.stdout), "claude read it\ncodex read it\n");
+    let frame: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(claude_read).expect("claude read its stdin"))
+            .expect("one JSON frame");
+    assert_eq!(frame["message"]["content"][0]["text"], docs.as_str());
+    assert_eq!(
+        std::fs::read_to_string(codex_read).expect("codex read its stdin"),
+        docs
+    );
+}
+
+#[test]
+fn a_script_reads_why_its_agent_could_not_be_launched() {
+    // A model name too long for one argument, at any page size, is a launch the system
+    // refuses; the call's error says so in the system's words.
+    let place = Place::new();
+    let path = path_with_cli(&place, "claude", "");
+    let script = place.write(
+        "ask.afk",
+        &format!(
+            "import \"ai:claude\"\nimport \"std:io\"\n\nbot :: agent(claude) {{ model \"{}\" }}\n\nmain :: proc() {{\n  jailed unconfined {{\n    match ask bot(\"List the first three primes.\") {{\n      Ok(_) => io.println(\"finished\")\n      Err(e) => io.println(e.message)\n    }}\n  }}\n}}\n",
+            "m".repeat(3 * 1024 * 1024)
+        ),
+    );
+
+    let out = place.run_with_env(&[script.to_str().unwrap()], &[("PATH", &path)]);
+
+    assert_eq!(out.status.code(), Some(0), "stderr=\n{}", text(&out.stderr));
+    assert_eq!(
+        text(&out.stdout),
+        "could not launch claude: Argument list too long (os error 7)\n"
+    );
+}
+
 /// A script whose `main` asks an agent, its timeout `{timeout}`, for an `int`, to add two
 /// numbers, and prints the sum it replies with or fails with the agent's error.
 fn adds(timeout: &str) -> String {
@@ -1007,18 +1114,8 @@ const ADDER_FAILS: &str = "API Error: 529 overloaded — 過負荷 ✗";
 /// Runs `afk [options] adds.afk` with [`adds`]'s script at `timeout`, its agent a fake
 /// `claude` on `PATH` whose body after the `--version` probe is `answer`.
 fn run_adds(place: &Place, options: &[&str], timeout: &str, answer: &str) -> Output {
-    let stub = place.write_executable(
-        "bin/claude",
-        &format!(
-            "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo \"afkd-stub-claude 0.0.0\"; exit 0; fi\n{answer}"
-        ),
-    );
+    let path = path_with_cli(place, "claude", answer);
     let script = place.write("adds.afk", &adds(timeout));
-    let path = format!(
-        "{}:{}",
-        stub.parent().expect("the stub has a dir").display(),
-        std::env::var("PATH").unwrap_or_default()
-    );
     let mut argv = options.to_vec();
     argv.push(script.to_str().expect("a UTF-8 script path"));
     place.run_with_env(&argv, &[("PATH", &path)])
@@ -1073,12 +1170,7 @@ fn v_prints_a_procs_steps_and_its_agents_end_as_a_tree() {
         "structured_output": {"value": 11}, "num_turns": 2, "total_cost_usd": 0.126,
         "usage": {"input_tokens": 16_000, "output_tokens": 499},
     });
-    let stub = place.write_executable(
-        "bin/claude",
-        &format!(
-            "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo \"afkd-stub-claude 0.0.0\"; exit 0; fi\nprintf '%s\\n' '{result}'\n"
-        ),
-    );
+    let path = path_with_cli(&place, "claude", &format!("printf '%s\\n' '{result}'\n"));
     let script = place.write(
         "test.afk",
         r##"import "ai:claude"
@@ -1100,11 +1192,6 @@ main :: proc() {
   }
 }
 "##,
-    );
-    let path = format!(
-        "{}:{}",
-        stub.parent().expect("the stub has a dir").display(),
-        std::env::var("PATH").unwrap_or_default()
     );
     let out = place.run_with_env(&["-v", script.to_str().unwrap()], &[("PATH", &path)]);
     let stderr = text(&out.stderr);
