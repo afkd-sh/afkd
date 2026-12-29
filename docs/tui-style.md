@@ -323,8 +323,8 @@ held 0 and held 1, off the bar and on it, in all four palettes) and
 `top_dims_a_queue_lane_no_run_holds_and_lights_it_while_one_does` (a live `afk top`
 at 16 colours, dim while the lane is free, lit while a run holds it).
 
-The glyph *maps* are single functions, so a surface reads the vocabulary rather
-than hand-spelling it.
+The glyph *maps* are single functions, so a surface reads the vocabulary rather than
+hand-spelling it.
 
 A **multi-copy family**'s row adds one mark to the identity cell, plain text in the cell's
 own style: ` ×N` after the name counts its live copies (`develop ×3`,

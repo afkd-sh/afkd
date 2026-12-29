@@ -13,7 +13,7 @@ tidy :: service(manual) {
     d := str.trim() // error: missing argument s of str.trim
     e := str.replace("rapport — 日本", "日本") // error: missing argument new of str.replace
     f := str.contains("日本 ✓") // error: missing argument sub of str.contains
-    g := str.starts_with("afk-12") // error: missing argument prefix of str.starts_with
+    g := str.starts_with("eng-12") // error: missing argument prefix of str.starts_with
     h := str.ends_with("notes.md") // error: missing argument suffix of str.ends_with
     i := str.lower() // error: missing argument s of str.lower
     j := str.upper() // error: missing argument s of str.upper

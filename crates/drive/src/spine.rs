@@ -2652,7 +2652,7 @@ mod tests {
     }
 
     /// The fault a cut attempt ends with, as the evaluator words one.
-    const CUT: &str = "daemon.afk:117: stopped — 看板 card A8B5dQJy";
+    const CUT: &str = "daemon.afk:117: stopped — 看板 card AbCd1234";
 
     /// **The spine half.** An attempt that fails while the service winds down —
     /// a drain or a service stop, or an abandon cutting it at its next statement — is the
@@ -4324,10 +4324,7 @@ mod tests {
         let settled = log.calls();
         thread::sleep(FAST_RENEW * 40);
         assert_eq!(log.calls(), settled, "the renewal outlived the run");
-        assert_eq!(
-            log.finished(),
-            vec!["harbor/webapp#1048".to_owned()]
-        );
+        assert_eq!(log.finished(), vec!["harbor/webapp#1048".to_owned()]);
     }
 
     /// A runner that winds the drive's stop down — a drain landing mid-run — and then

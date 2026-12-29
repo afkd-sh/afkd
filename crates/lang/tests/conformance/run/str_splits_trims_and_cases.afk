@@ -23,7 +23,7 @@ tidy :: service(manual) {
     $ echo #{bool.to_str(str.trim_start("  a b \n") == "a b \n")} #{bool.to_str(str.trim_end("  a b \n") == "  a b")} #{bool.to_str(str.trim_start("　\t x ✓ \n") == "x ✓ \n")} #{bool.to_str(str.trim_end("　\t x ✓ \n") == "　\t x ✓")} #{bool.to_str(str.trim_start(" 日本 ") == "日本 ")} #{bool.to_str(str.trim_end(" 日本 ") == " 日本")}
     $ echo [#{str.trim_end(crlf)}] #{int.to_str(len(str.trim_start(crlf)))} [#{str.trim_start(" ​ü ")}] [#{str.trim_end(" ü​ ")}]
     $ echo #{str.replace("aaa", "aa", "b")} #{str.replace("abc", "", "-")} #{str.replace("rapport — 日本 日本", "日本", "ü")}
-    $ echo #{bool.to_str(str.contains("rapport — 日本", "日本"))} #{bool.to_str(str.contains("ABC", "b"))} #{bool.to_str(str.contains("", ""))} #{bool.to_str(str.starts_with("afk-12", "afk-"))} #{bool.to_str(str.starts_with("afk", "afk-"))} #{bool.to_str(str.ends_with("notes — 日本.md", "日本.md"))} #{bool.to_str(str.ends_with("x", ""))}
+    $ echo #{bool.to_str(str.contains("rapport — 日本", "日本"))} #{bool.to_str(str.contains("ABC", "b"))} #{bool.to_str(str.contains("", ""))} #{bool.to_str(str.starts_with("eng-12", "eng-"))} #{bool.to_str(str.starts_with("eng", "eng-"))} #{bool.to_str(str.ends_with("notes — 日本.md", "日本.md"))} #{bool.to_str(str.ends_with("x", ""))}
     $ echo #{str.upper("straße — ü")} #{str.lower("ΟΔΟΣ")} #{str.lower("ÅSA ✓")}
   }
 }

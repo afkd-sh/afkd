@@ -107,9 +107,9 @@ mod tests {
             ),
             (
                 at(6, 52, 12, 503),
-                unit("card", "9Ywonlbz", 1),
-                "260708-065212-card-9Ywonlbz-1",
-                "260708-065212-503-card-9Ywonlbz-1",
+                unit("card", "AbCd1234", 1),
+                "260708-065212-card-AbCd1234-1",
+                "260708-065212-503-card-AbCd1234-1",
             ),
             // A second attempt lands its 1-based counter in the attempt slot.
             (

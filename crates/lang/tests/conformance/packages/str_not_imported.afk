@@ -14,7 +14,7 @@ tidy :: service(manual) {
     d := lines("a\nb") // error: unknown name "lines" // hint: lines is in std:str: str.lines
     e := lower("ÅSA") // error: unknown name "lower" // hint: lower is in std:str: str.lower
     f := upper("straße") // error: unknown name "upper" // hint: upper is in std:str: str.upper
-    g := starts_with("afk-12", "afk-") // error: unknown name "starts_with" // hint: starts_with is in std:str: str.starts_with
+    g := starts_with("eng-12", "eng-") // error: unknown name "starts_with" // hint: starts_with is in std:str: str.starts_with
     h := ends_with("notes.md", ".md") // error: unknown name "ends_with" // hint: ends_with is in std:str: str.ends_with
     i := join([ "a", "日本" ], ", ") // error: unknown name "join" // hint: join is in std:path and std:str: path.join or str.join
     j := replace("rapport — 日本", "日本", "ü") // error: unknown name "replace" // hint: replace is in std:re and std:str: re.replace or str.replace

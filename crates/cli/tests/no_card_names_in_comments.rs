@@ -27,7 +27,7 @@
 //! ([`skip_reason`]). The conformance suite requires that id and drops the skip line when the
 //! issue closes, so the id points at open work, not at history; the reason after it is read.
 //!
-//! A short link mixes case or carries a digit (`MuLCI5WK`), while the domain word reads as
+//! A short link mixes case or carries a digit (`AbCd1234`), while the domain word reads as
 //! prose (`card metadata`). An all-lowercase token is therefore taken for prose, and an
 //! all-lowercase short link is missed, about one in a thousand
 //! ([`prose_strings_and_near_misses_are_not_hits`] pins that limit).
@@ -284,14 +284,14 @@ fn every_shape_of_a_card_or_issue_name_is_found_at_its_line() {
         (
             format!(
                 "fn clean() {{}}\n/// This {card_title} keeps the lane\n\n//! the {card_upper} \
-                 MuLCI5WK rule\n    // a reset ({card} yZlEvcym).\nlet n = 1; // {card} \
-                 6M9aGUpK's total\n\n// 日本語 — this\t{card}\n/// see {url}\n"
+                 AbCd1234 rule\n    // a reset ({card} AbCdEfGh).\nlet n = 1; // {card} \
+                 XyZw5678's total\n\n// 日本語 — this\t{card}\n/// see {url}\n"
             ),
             vec![
                 (2, format!("/// This {card_title} keeps the lane")),
-                (4, format!("//! the {card_upper} MuLCI5WK rule")),
-                (5, format!("// a reset ({card} yZlEvcym).")),
-                (6, format!("let n = 1; // {card} 6M9aGUpK's total")),
+                (4, format!("//! the {card_upper} AbCd1234 rule")),
+                (5, format!("// a reset ({card} AbCdEfGh).")),
+                (6, format!("let n = 1; // {card} XyZw5678's total")),
                 (8, format!("// 日本語 — this\t{card}")),
                 (9, format!("/// see {url}")),
             ],

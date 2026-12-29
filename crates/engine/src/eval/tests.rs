@@ -10078,26 +10078,26 @@ rows := str.lines(out)
 $ echo #{int.to_str(len(rows))} #{str.join(rows, "|")}
 for row in rows {
   b := str.trim(str.replace(row, "*", ""))
-  $ echo #{b} #{bool.to_str(str.starts_with(b, "afk-"))} #{bool.to_str(str.contains(str.lower(b), "wip"))} #{bool.to_str(str.ends_with(b, "日本"))}
+  $ echo #{b} #{bool.to_str(str.starts_with(b, "eng-"))} #{bool.to_str(str.contains(str.lower(b), "wip"))} #{bool.to_str(str.ends_with(b, "日本"))}
 }
-$ echo #{str.join(str.split("afk-12 — 日本", "-"), " ")} #{int.to_str(len(str.split("", ",")))} #{str.upper("straße")}"#,
+$ echo #{str.join(str.split("eng-12 — 日本", "-"), " ")} #{int.to_str(len(str.split("", ",")))} #{str.upper("straße")}"#,
         "",
     );
     h.commands.push_shell(git_said(
         ShellEnd::Exited(0),
-        "* afk-12 — 日本\r\n  ENG-9-WIP\r\n\n  main ✓\n",
+        "* eng-12 — 日本\r\n  ENG-9-WIP\r\n\n  main ✓\n",
         "",
     ));
     assert_eq!(h.run(), Signal::Proceed);
     assert_eq!(
         h.commands.seen(),
         [
-            "echo '4' '* afk-12 — 日本|  ENG-9-WIP||  main ✓'",
-            "echo 'afk-12 — 日本' 'true' 'false' 'true'",
+            "echo '4' '* eng-12 — 日本|  ENG-9-WIP||  main ✓'",
+            "echo 'eng-12 — 日本' 'true' 'false' 'true'",
             "echo 'ENG-9-WIP' 'false' 'true' 'false'",
             "echo '' 'false' 'false' 'false'",
             "echo 'main ✓' 'false' 'false' 'false'",
-            "echo 'afk 12 — 日本' '1' 'STRASSE'",
+            "echo 'eng 12 — 日本' '1' 'STRASSE'",
         ]
     );
     let kinds: Vec<NodeKind> = h.opened().into_iter().map(|(.., kind, _)| kind).collect();
