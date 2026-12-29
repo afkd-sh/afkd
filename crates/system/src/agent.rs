@@ -1,17 +1,17 @@
 //! The vendor-blind half of an agent-CLI launch, shared by every worker provider: spawn
-//! the child through the one chokepoint (ADR-0008 §7), feed its stdin, drain both pipes
-//! to EOF, reap it, and deregister its group. The provider keeps everything that names
+//! the child through the one chokepoint (ADR-0008 §7), feed its stdin, drain both pipes,
+//! and end it with all it started. The provider keeps everything that names
 //! its CLI — the argv, the stdout event decoding, the classification — and hands the
 //! stdout drain in as a closure.
 
 use std::io::{BufRead, BufReader};
-use std::process::ChildStdin;
 use std::sync::Arc;
 use std::thread;
 
 use afkd_engine::log::{LogSink, LogStream};
 use afkd_engine::worker::WorkerTask;
 
+use crate::piped::ChildInput;
 use crate::prefix::{drain_capturing, emit_line, source_prefix};
 use crate::subprocess::{ChildProcessGroups, SpawnSpec};
 
@@ -27,15 +27,17 @@ pub struct Drained {
 
 /// Launches `spec` for `task` through `groups` and blocks until the child is reaped.
 /// `feed_stdin`, when stdin is piped, runs on its own thread; `drain_stdout` reads stdout
-/// on the reaper thread and returns the bytes it kept, while stderr drains concurrently.
-/// `None` when the spawn failed or the reaper panicked; the group is deregistered on
-/// every path after a successful spawn. A child its cgroup ceiling killed says so in the
-/// run's log, under the agent's stderr tag.
+/// on a drain thread and returns the bytes it kept, while stderr drains concurrently.
+/// What the child leaves behind is stopped once it has ended, its output read for at most
+/// [`DRAIN_GRACE`](crate::piped::DRAIN_GRACE) more. `None` when the spawn failed or
+/// `drain_stdout` panicked; the group is deregistered on every path after a successful
+/// spawn. A child its cgroup ceiling killed says so in the run's log, under the agent's
+/// stderr tag.
 pub fn launch<D>(
     groups: &ChildProcessGroups,
     task: &WorkerTask,
     spec: &SpawnSpec,
-    feed_stdin: Option<Box<dyn FnOnce(ChildStdin) + Send>>,
+    feed_stdin: Option<Box<dyn FnOnce(ChildInput) + Send>>,
     drain_stdout: D,
 ) -> Option<Drained>
 where
@@ -43,8 +45,8 @@ where
 {
     // The engine owns the deadline that may stop this group; registering it at the
     // chokepoint is what lets that stop reach it.
-    let (mut child, pgid) = match groups.spawn_in_group(&task.run_token, spec, &task.sandbox) {
-        Ok(pair) => pair,
+    let mut child = match groups.spawn_piped(&task.run_token, spec, &task.sandbox) {
+        Ok(child) => child,
         Err(err) => {
             eprintln!(
                 "afkd: could not launch worker for agent '{}': {err}",
@@ -55,12 +57,12 @@ where
     };
 
     // Drain stderr concurrently with stdout: a child blocked writing to an unread pipe
-    // would never reach stdout EOF, wedging both drains and the `wait`.
-    let stdout = child.stdout.take();
-    let stderr = child.stderr.take();
+    // would never reach stdout EOF, wedging both drains.
+    let stdout = child.take_stdout();
+    let stderr = child.take_stderr();
     // The feeder must close stdin for the child to exit.
     let feeder = feed_stdin
-        .zip(child.stdin.take())
+        .zip(child.take_stdin())
         .map(|(feed, stdin)| thread::spawn(move || feed(stdin)));
     let capture = |stream| {
         task.log_capture.as_ref().map(|c| {
@@ -71,7 +73,7 @@ where
         })
     };
     let (out_capture, err_capture) = (capture(LogStream::Stdout), capture(LogStream::Stderr));
-    let reaper = thread::spawn(move || {
+    let drains = thread::spawn(move || {
         let stderr_drain = thread::spawn(move || match stderr {
             Some(err) => {
                 drain_capturing(
@@ -96,19 +98,20 @@ where
             None => drain_stdout(&mut std::io::empty(), out_sink),
         };
         let stderr = stderr_drain.join().unwrap_or_default();
-        let _ = child.wait();
         (stdout, stderr)
     });
 
     // The engine bounds this against the deadline and stops the group on expiry, which
-    // makes the reaper return.
-    let drained = reaper.join().ok();
-    // The feeder has already finished on every path; join it so its pipe is closed.
+    // ends the child, and the drains soon after it.
+    let _ = child.wait_exit();
+    let drained = drains.join().ok();
+    let (_, oom) = groups.end(child);
+    // The feeder's writes fail once the child has ended, even while a process that `end` could
+    // not stop holds the pipe, so this does not wait on one.
     if let Some(feeder) = feeder {
         let _ = feeder.join();
     }
-    if let (Some(oom), Some((sink, prefix))) = (groups.deregister(pgid), capture(LogStream::Stderr))
-    {
+    if let (Some(oom), Some((sink, prefix))) = (oom, capture(LogStream::Stderr)) {
         let line = format!("{}\n", oom.describe());
         emit_line(sink.as_ref(), &prefix, LogStream::Stderr, line.as_bytes());
     }
@@ -139,6 +142,98 @@ mod tests {
     use crate::cgroup::{fake, Ceiling, MemoryCeilings};
     use afkd_engine::log::CapturedOutput;
     use afkd_engine::testutil::RecordingSink;
+    use nix::sys::signal::{kill, Signal};
+    use nix::unistd::Pid;
+    use std::io::{ErrorKind, Write as _};
+    use std::time::{Duration, Instant};
+
+    /// An agent that leaves a process in a session of its own, holding its output open, does
+    /// not hold the launch, and its scope's end takes the process.
+    #[test]
+    fn a_process_an_agent_leaves_does_not_hold_the_launch() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let (scopes, runs, _steer) = fake::capped(
+            &dir.path().join("runs"),
+            Ceiling {
+                memory: 1 << 30,
+                swap: 0,
+            },
+        )
+        .unwrap();
+        let groups = ChildProcessGroups::build(None, Arc::new(MemoryCeilings::Capped(scopes)));
+        let task = WorkerTask::new("レビュアー", "claude", "review the diff", dir.path());
+        let spec = SpawnSpec::new("sh")
+            .arg("-c")
+            .arg(format!(
+                "setsid sh -c 'for p in \"{}\"/*/cgroup.procs; do printf \"\\n%s\\n\" $$ >> \
+                 \"$p\"; done; echo $$ > escaped; exec sleep 30' &\n\
+                 while [ ! -s escaped ]; do sleep 0.01; done; echo '完了 ✓'",
+                runs.display()
+            ))
+            .current_dir(dir.path())
+            .stdio(crate::subprocess::SpawnStdio::PipedCapture);
+        let drain = |out: &mut dyn BufRead, _: Option<(&dyn LogSink, &[u8])>| {
+            let mut kept = Vec::new();
+            let _ = out.read_to_end(&mut kept);
+            kept
+        };
+        let started = Instant::now();
+        let drained = launch(&groups, &task, &spec, None, drain).expect("launched");
+        assert!(
+            started.elapsed() < Duration::from_secs(15),
+            "{:?}",
+            started.elapsed()
+        );
+        assert_eq!(String::from_utf8(drained.stdout).unwrap(), "完了 ✓\n");
+        let escaped = std::fs::read_to_string(dir.path().join("escaped")).unwrap();
+        let escaped = Pid::from_raw(escaped.trim().parse().unwrap());
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while kill(escaped, None).is_ok() {
+            assert!(Instant::now() < deadline, "the process lived on");
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(std::fs::read_dir(&runs).unwrap().count(), 0);
+    }
+
+    /// Without scopes, a process an agent leaves holding its stdin lives on, and a prompt
+    /// larger than the pipe, never read, does not hold the launch.
+    #[test]
+    fn a_prompt_nothing_reads_does_not_hold_the_launch_without_scopes() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let groups = ChildProcessGroups::new();
+        let task = WorkerTask::new("レビュアー", "claude", "review the diff", dir.path());
+        // Through fd 3, since `sh` gives a `&` job `/dev/null` for stdin.
+        let spec = SpawnSpec::new("sh")
+            .arg("-c")
+            .arg(
+                "exec 3<&0\n\
+                 setsid sh -c 'echo $$ > escaped; exec sleep 30 >/dev/null 2>&1' <&3 3<&- &\n\
+                 while [ ! -s escaped ]; do sleep 0.01; done",
+            )
+            .current_dir(dir.path())
+            .stdio(crate::subprocess::SpawnStdio::PipedDuplex);
+        let (sent, outcomes) = std::sync::mpsc::channel();
+        let feed = Box::new(move |mut stdin: ChildInput| {
+            let prompt = "プロンプト ✓\n".repeat(20_000);
+            let _ = sent.send(stdin.write_all(prompt.as_bytes()).map_err(|err| err.kind()));
+        });
+        let drain = |out: &mut dyn BufRead, _: Option<(&dyn LogSink, &[u8])>| {
+            let mut kept = Vec::new();
+            let _ = out.read_to_end(&mut kept);
+            kept
+        };
+        let started = Instant::now();
+        launch(&groups, &task, &spec, Some(feed), drain).expect("launched");
+        let took = started.elapsed();
+        let escaped = std::fs::read_to_string(dir.path().join("escaped")).unwrap();
+        let escaped = Pid::from_raw(escaped.trim().parse().unwrap());
+        let held = std::fs::read_link(format!("/proc/{escaped}/fd/0"));
+        let _ = kill(escaped, Signal::SIGKILL);
+        assert!(took < Duration::from_secs(15), "{took:?}");
+        assert_eq!(outcomes.try_recv(), Ok(Err(ErrorKind::BrokenPipe)));
+        let held = held.expect("the process lived on").display().to_string();
+        assert!(held.starts_with("pipe:"), "it held no pipe: {held}");
+    }
 
     /// An agent CLI its ceiling killed leaves one line in the run's log naming the OOM,
     /// after whatever it wrote, under the agent's stderr tag; a calm one leaves none.

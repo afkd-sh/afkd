@@ -42,7 +42,11 @@ const UNIT_SWAP: u64 = 512 << 20;
 /// The config every case runs: a tight jail, a hog that allocates 300M under it, a calm
 /// run beside it, two that wait, one under the jail and one under no jail at all, and three
 /// that leave a process behind: `leaver` a backgrounded one, `drained` a detached one after a
-/// step that outlasts a stop, and `keeper` a detached one that ignores `SIGTERM`.
+/// step that outlasts a stop, and `keeper` a detached one that ignores `SIGTERM`. The four
+/// `left_*` leave a process in a session of its own holding a command's output: after a
+/// command that ends, one past its limit, one in a cancelled branch and one in a jailed
+/// block. That process is a shell whose `$0` is `<service>.left` in the work dir, and the
+/// command goes on only once it is up.
 /// `tail` holds a newline-free stream whole, so the hog needs nothing beyond coreutils.
 ///
 /// Every service keeps its runs (`keep_runs Always`): under the default, `On_Fail`, a clean
@@ -126,6 +130,46 @@ keeper :: service(manual) {{
     }}
   }}
 }}
+
+left_ended :: service(manual) {{
+  work_dir "{work}"
+  keep_runs Always
+  on_run proc(run: afkd.Run) {{
+    $ setsid sh -c 'touch $0.up; while :; do sleep 1; done' {work}/left_ended.left & until [ -e {work}/left_ended.left.up ]; do sleep 0.1; done
+    $ touch {work}/left_ended.returned; sleep 30
+  }}
+}}
+
+left_overdue :: service(manual) {{
+  work_dir "{work}"
+  keep_runs Always
+  on_run proc(run: afkd.Run) {{
+    _ = sh("setsid sh -c 'touch $0.up; while :; do sleep 1; done' {work}/left_overdue.left & sleep 300", timeout=2s)
+    $ touch {work}/left_overdue.returned; sleep 30
+  }}
+}}
+
+left_cancelled :: service(manual) {{
+  work_dir "{work}"
+  keep_runs Always
+  on_run proc(run: afkd.Run) {{
+    parallel {{
+      $ setsid sh -c 'touch $0.up; while :; do sleep 1; done' {work}/left_cancelled.left & sleep 300
+      $ until [ -e {work}/left_cancelled.left.up ]; do sleep 0.1; done; false
+    }}
+  }}
+}}
+
+left_jailed :: service(manual) {{
+  work_dir "{work}"
+  keep_runs Always
+  on_run proc(run: afkd.Run) {{
+    jailed tight {{
+      $ setsid sh -c 'touch $0.up; while :; do sleep 1; done' {work}/left_jailed.left & until [ -e {work}/left_jailed.left.up ]; do sleep 0.1; done
+    }}
+    $ touch {work}/left_jailed.returned; sleep 30
+  }}
+}}
 "#
     )
 }
@@ -194,6 +238,19 @@ fn alive(pid: u32) -> bool {
             .and_then(|(_, rest)| rest.split_whitespace().next())
             != Some("Z")
     })
+}
+
+/// Whether some process has `arg` as one of its arguments, whole.
+fn running_with(arg: &Path) -> bool {
+    std::fs::read_dir("/proc")
+        .expect("read /proc")
+        .flatten()
+        .filter_map(|entry| std::fs::read(entry.path().join("cmdline")).ok())
+        .any(|cmdline| {
+            cmdline
+                .split(|&byte| byte == 0)
+                .any(|one| one == arg.as_os_str().as_encoded_bytes())
+        })
 }
 
 /// The pid a run wrote to `file`, waited for up to [`BUDGET`].
@@ -799,6 +856,56 @@ fn a_run_that_leaves_a_process_behind_has_none_left_once_it_ends() {
         "a run scope is still loaded\n{}",
         unit.seen(&["leaver"])
     );
+}
+
+/// Live: what a command leaves behind goes with its scope when the command ends, past its
+/// limit, in a cancelled branch and in a jail: in each run that goes on, while it still does.
+#[test]
+fn a_command_takes_what_it_left_with_it_however_it_ends() {
+    if !live("a_command_takes_what_it_left_with_it_however_it_ends") {
+        return;
+    }
+    let unit = Unit::start();
+    let services = [
+        "left_ended",
+        "left_overdue",
+        "left_cancelled",
+        "left_jailed",
+    ];
+    for service in services {
+        let out = unit.afkd(&["run", service], BUDGET);
+        assert!(out.status.success(), "afk run {service}: {out:?}");
+    }
+    for service in services {
+        let left = unit.work().join(format!("{service}.left"));
+        // The cancelled branch fails its run; the others go on past the command.
+        if service == "left_cancelled" {
+            let runs = unit.wait_for_outcome(service, "failed");
+            assert!(
+                runs.lines()
+                    .nth(1)
+                    .is_some_and(|row| row.ends_with("failed")),
+                "{runs}\n{}",
+                unit.seen(&[service])
+            );
+        } else {
+            assert!(
+                wait_for(&unit.work().join(format!("{service}.returned")), BUDGET),
+                "{service}'s command never returned\n{}",
+                unit.seen(&[service])
+            );
+        }
+        assert!(
+            unit.work().join(format!("{service}.left.up")).exists(),
+            "{service} left no process\n{}",
+            unit.seen(&[service])
+        );
+        assert!(
+            within(GONE, || !running_with(&left)),
+            "what {service}'s command left outlived it\n{}",
+            unit.seen(&[service])
+        );
+    }
 }
 
 /// Live: a stop of the unit lets the run in flight finish, and its last steps are still given

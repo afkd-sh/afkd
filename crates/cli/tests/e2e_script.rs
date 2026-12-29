@@ -7,7 +7,7 @@ use std::fmt::Write as _;
 use std::os::fd::AsFd;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use tempfile::TempDir;
 
@@ -498,6 +498,129 @@ main :: proc(args: list[str]) {
             )),
         "stderr=\n{stderr}"
     );
+}
+
+/// Run as `sh leave.sh [wait]`, leaves two processes holding the command's output, one in a
+/// session of its own and one in the command's process group. Each writes its pid and
+/// `ready` says both are up. With `wait` the command itself then stays.
+const LEAVE: &str = r#"setsid sh -c 'echo $$ > escaped.pid; exec sleep 60' &
+sleep 60 &
+echo $! > kept.pid
+until [ -s escaped.pid ]; do sleep 0.01; done
+touch ready
+echo done
+[ "$1" != wait ] || exec sleep 60
+"#;
+
+/// The process [`LEAVE`] moved to a session of its own, by the file it wrote its pid to.
+/// A script does not stop it, so this kills it on drop, on a failed assertion too.
+struct Escaped(PathBuf);
+
+impl Escaped {
+    fn pid(&self) -> Option<i32> {
+        std::fs::read_to_string(&self.0).ok()?.trim().parse().ok()
+    }
+}
+
+impl Drop for Escaped {
+    fn drop(&mut self) {
+        if let Some(pid) = self.pid() {
+            // SAFETY: `kill` takes a pid and a valid signal number, no pointer.
+            unsafe { libc::kill(pid, libc::SIGKILL) };
+        }
+    }
+}
+
+/// Runs the script `main` beside [`LEAVE`], as a host without scopes: it exits `code` within
+/// [`BUDGET`], the process left in the command's group is gone, and the one that left the
+/// group is still alive. Returns the script's stdout.
+fn run_leaving(main: &str, code: i32) -> String {
+    let place = Place::new();
+    place.write("leave.sh", LEAVE);
+    let script = place.write("leave.afk", main);
+    let escaped = Escaped(place.files.path().join("escaped.pid"));
+    let child = place
+        .command(
+            place.files.path(),
+            &[script.to_str().expect("a UTF-8 temp path")],
+            &[],
+        )
+        .spawn()
+        .expect("spawn the script");
+    let out = wait_or_kill(Daemon::new(child), BUDGET);
+    let stderr = text(&out.stderr);
+    assert_eq!(out.status.code(), Some(code), "stderr=\n{stderr}");
+
+    let kept: i32 = std::fs::read_to_string(place.files.path().join("kept.pid"))
+        .expect("the command wrote its kept pid")
+        .trim()
+        .parse()
+        .expect("a pid");
+    let deadline = Instant::now() + BUDGET;
+    while proc_live(kept) {
+        assert!(
+            Instant::now() < deadline,
+            "the group's process {kept} lives"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let pid = escaped.pid().expect("the command wrote its escaped pid");
+    assert!(proc_live(pid), "no scope stops the escaped process {pid}");
+    text(&out.stdout)
+}
+
+#[test]
+fn a_command_that_leaves_processes_returns_shortly_after_it_ends() {
+    let stdout = run_leaving(
+        r#"main :: proc() {
+  match sh("sh leave.sh") {
+    Ok(r) => {
+      $ echo #{r.stdout}
+    }
+    Err(e) => {
+      $ echo #{e.message}
+    }
+  }
+}
+"#,
+        0,
+    );
+    // As the command wrote it, then as the call kept it.
+    assert_eq!(stdout.trim(), "done\ndone");
+}
+
+#[test]
+fn a_command_that_leaves_processes_returns_at_its_time_limit() {
+    let stdout = run_leaving(
+        r#"main :: proc() {
+  match sh("sh leave.sh wait", timeout=3s) {
+    Ok(r) => {
+      $ echo #{r.stdout}
+    }
+    Err(e) => {
+      $ echo #{e.message}
+    }
+  }
+}
+"#,
+        0,
+    );
+    assert_eq!(stdout.trim(), "done\ntimed out after 3s");
+}
+
+#[test]
+fn a_cancelled_branch_whose_command_leaves_processes_returns() {
+    let stdout = run_leaving(
+        r"main :: proc() {
+  parallel {
+    $ sh leave.sh wait
+    $ until [ -e ready ]; do sleep 0.01; done; false
+  }
+}
+",
+        1,
+    );
+    assert_eq!(stdout.trim(), "done");
 }
 
 /// A script reads `afkd.is_stopping()` as `false`: nothing drains a script's run, and its
@@ -1279,7 +1402,7 @@ impl Place {
     /// status read if the count never appears.
     fn wait_for_one_run(&self, service: &str) {
         let prefix = format!("{service} ");
-        let deadline = std::time::Instant::now() + BUDGET;
+        let deadline = Instant::now() + BUDGET;
         loop {
             let (ok, status) = self.ask(&["status"]);
             let row = status
@@ -1289,7 +1412,7 @@ impl Place {
                 return;
             }
             assert!(
-                std::time::Instant::now() < deadline,
+                Instant::now() < deadline,
                 "the {service} row never counted the run:\n{status}"
             );
             std::thread::sleep(Duration::from_millis(20));
@@ -1765,12 +1888,9 @@ fn ctrl_c_while_reading_stops_the_script() {
         })
     };
     let child = Daemon::new(child);
-    let deadline = std::time::Instant::now() + BUDGET;
+    let deadline = Instant::now() + BUDGET;
     while !text(&said.lock().unwrap()).contains("waiting: ") {
-        assert!(
-            std::time::Instant::now() < deadline,
-            "the prompt never showed"
-        );
+        assert!(Instant::now() < deadline, "the prompt never showed");
         std::thread::sleep(Duration::from_millis(20));
     }
 
@@ -3579,8 +3699,8 @@ main :: proc(args: list[str]) {
     };
 
     let first = spawn(&[script, "a"]);
-    let deadline = std::time::Instant::now() + BUDGET;
-    while read() != "a in\n" && std::time::Instant::now() < deadline {
+    let deadline = Instant::now() + BUDGET;
+    while read() != "a in\n" && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(20));
     }
     assert_eq!(read(), "a in\n", "the first script took the lock");

@@ -2651,17 +2651,21 @@ systemctl --user -M afkd@ daemon-reload
 systemctl --user -M afkd@ enable --now afkd
 ```
 
-**Each run is a scope of its own.** Every command and agent a run starts joins
-a transient systemd scope, made on the user manager with `StartTransientUnit`
-and stopped when the run ends. Its `MemoryMax` and `MemorySwapMax` are its
-jail's `memory` and `swap`, or else 80 % of what afkd itself may use: the
-tightest `MemoryMax` and `MemorySwapMax` on the chain of cgroups above afkd,
-or the machine's RAM and swap when none sets one. A run that reaches its
-ceiling has the kernel's OOM killer take its largest process, and that process
-alone: the scope is created with `OOMPolicy=continue`, which leaves
-`memory.oom.group` at 0, so the rest of the scope's processes go on. That is
-on purpose: `OOMPolicy=kill` would have systemd stop the whole scope at the
-first kill, and its cgroup would be gone before afkd reads the scope's
+**Each command has a scope of its own.** Every command and agent a run starts
+joins a transient systemd scope, made on the user manager with
+`StartTransientUnit` and stopped when the command or agent ends, times out or is
+cancelled, with all it started, a process that left its group included. The
+scope of a `detached=true` command goes on until its processes exit. Where runs
+are uncapped, below, only the process group is stopped, so a process that moved
+to a group or session of its own lives on. A scope's `MemoryMax` and
+`MemorySwapMax` are its jail's `memory` and `swap`, or else 80 % of what afkd
+itself may use: the tightest `MemoryMax` and `MemorySwapMax` on the chain of
+cgroups above afkd, or the machine's RAM and swap when none sets one. A run
+that reaches its ceiling has the kernel's OOM killer take its largest process,
+and that process alone: the scope is created with `OOMPolicy=continue`, which
+leaves `memory.oom.group` at 0, so the rest of the scope's processes go on.
+That is on purpose: `OOMPolicy=kill` would have systemd stop the whole scope at
+the first kill, and its cgroup would be gone before afkd reads the scope's
 `memory.events` to tell the step it ran out of memory. A shell or an agent
 therefore carries on after its killed child, and the step still ends with
 `out of memory` in its `run.log`, because the scope's `memory.events` counts
@@ -2673,8 +2677,7 @@ restart, a crash or a `SIGKILL`. A stop lets the run in flight drain first,
 since the scopes stop only after afkd's own process has, and a restart is
 immediate: systemd does not wait on a process a run left behind, which is in
 its scope and not in the unit's cgroup. A scope's processes get `SIGKILL`, so
-a run that detached a process, or backgrounded one and ended, has none left
-once its scope stops.
+a process a run detached is gone once its scope stops.
 
 afkd asks systemd at start whether it can do this, and says why it cannot,
 once, in `daemon.log` and on the `memory` row of `afk doctor`. Runs go

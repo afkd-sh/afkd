@@ -767,6 +767,65 @@ worker :: service(interval) {
     drain_cleanly(daemon);
 }
 
+/// A command in a jailed block that leaves a process in a session of its own, holding its
+/// output open, returns shortly after it ends with what it wrote, and once the block has ended
+/// no process of it is left.
+#[test]
+fn a_jailed_command_that_leaves_a_process_returns_and_the_process_goes_with_the_block() {
+    let config = r#"import "afkd"; import "svc:interval"; import "std:fs"
+
+box :: jail {
+  network    []
+  read_only  [ "/usr", "/etc" ]
+  read_write [ "{home}" ]
+  env        [ "AFKD_E2E_RUN_MARK" ]
+}
+
+worker :: service(interval) {
+  every    100ms
+  work_dir "{home}"
+
+  on_run proc(run: afkd.Run) {
+    match sh("test ! -f started.marker") {
+      Ok(_) => {
+        $ touch started.marker
+        said := jailed box {
+          match sh("setsid sleep 900 & echo done") {
+            Ok(r) => r.stdout
+            Err(e) => "Err #{e.message}"
+          }
+        }
+        _ = fs.write_file("results.txt", said)
+        $ touch done.marker
+      }
+      Err(_) => { }
+    }
+  }
+}
+"#;
+    let dir = home_with_probe(config);
+    if !confines() {
+        return;
+    }
+    let mark = unique_mark();
+    let daemon = spawn_headless_with_env(dir.path(), &[], &[(MARK_VAR, &mark)]);
+    let daemon_pid = pid_of(&daemon);
+    assert!(
+        wait_for(&dir.path().join(DONE), Duration::from_secs(30)),
+        "the command never returned; marked: {:?}",
+        cmdlines(&marked_pids(&mark, daemon_pid))
+    );
+    let results = std::fs::read_to_string(dir.path().join("results.txt")).unwrap_or_default();
+    assert_eq!(results.trim(), "done");
+    assert!(
+        until(Duration::from_secs(10), || marked_pids(&mark, daemon_pid)
+            .is_empty()),
+        "left behind: {:?}",
+        cmdlines(&marked_pids(&mark, daemon_pid))
+    );
+    drain_cleanly(daemon);
+}
+
 /// A file read in an inner jail is the meet of the two jails' binds: a path the outer binds and
 /// the inner does not reads in the outer and fails in the inner. A plugin's process called there
 /// gets the inner meet too, and cannot read it.

@@ -907,12 +907,16 @@ static FUNCTIONS: &[StdFn] = &[
                 ),
                 named_default("timeout", StdTy::Duration, "10m").described(
                     "How long the command may run, `10m` by default. When it runs out the \
-                     process group gets SIGTERM, then SIGKILL 10 seconds later. A detached \
-                     command takes none.",
+                     process group gets SIGTERM, then SIGKILL 10 seconds later, and all else \
+                     the command started is stopped with it. A detached command takes none.",
                 ),
                 named_default("detached", StdTy::Bool, "false").described(
                     "Whether to return as soon as the command is spawned, `false` by default; \
-                     the command is never awaited and its output is empty.",
+                     the command is never awaited, its output is empty and it is left running. \
+                     Otherwise all it starts is stopped when it ends, times out or is \
+                     cancelled, and more output is waited for up to 2 seconds after its own \
+                     process ends. In a script, or under a daemon that cannot make systemd \
+                     scopes, only its process group is stopped.",
                 ),
                 named_default("capture", StdTy::Bool, "true").described(
                     "Whether to capture the output, `true` by default; `false` streams it to \
@@ -955,12 +959,16 @@ static FUNCTIONS: &[StdFn] = &[
                 ),
                 named_default("timeout", StdTy::Duration, "10m").described(
                     "How long the program may run, `10m` by default. When it runs out the \
-                     process group gets SIGTERM, then SIGKILL 10 seconds later. A detached \
-                     program takes none.",
+                     process group gets SIGTERM, then SIGKILL 10 seconds later, and all else \
+                     the program started is stopped with it. A detached program takes none.",
                 ),
                 named_default("detached", StdTy::Bool, "false").described(
                     "Whether to return as soon as the program is spawned, `false` by default; \
-                     it is never awaited and its output is empty.",
+                     it is never awaited, its output is empty and it is left running. \
+                     Otherwise all it starts is stopped when it ends, times out or is \
+                     cancelled, and more output is waited for up to 2 seconds after its own \
+                     process ends. In a script, or under a daemon that cannot make systemd \
+                     scopes, only its process group is stopped.",
                 ),
                 named_default("capture", StdTy::Bool, "true").described(
                     "Whether to capture the output, `true` by default; `false` streams it to \

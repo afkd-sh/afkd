@@ -31,7 +31,7 @@ getrandom.workspace = true
 jiff = "0.2.29"
 # `jailchannel`'s `sendmsg` and `recvmsg`, which pass descriptors over a socket.
 libc.workspace = true
-nix = { version = "0.31", features = ["signal", "process", "fs", "hostname", "user"] }
+nix = { version = "0.31", features = ["signal", "process", "fs", "hostname", "user", "poll"] }
 notify = "8"
 signal-hook = "0.4"
 # The private directory each send's tool server puts its socket in (reference §7.6).

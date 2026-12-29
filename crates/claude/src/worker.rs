@@ -580,7 +580,7 @@ impl ClaudeWorker {
                 let beat = Arc::new(crate::pump::TurnBeat::default());
                 let (pump_beat, inbox, prompt) =
                     (Arc::clone(&beat), task.inbox.clone(), task.prompt.clone());
-                let pump: Box<dyn FnOnce(std::process::ChildStdin) + Send> =
+                let pump: Box<dyn FnOnce(afkd_system::ChildInput) + Send> =
                     Box::new(move |stdin| {
                         let taken = crate::pump::pump(stdin, &pump_beat, &inbox, &prompt, carried);
                         // The receiver outlives the launch; a send fails only if it is gone.

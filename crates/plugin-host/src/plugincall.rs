@@ -185,8 +185,8 @@ impl PluginCallAdapter {
             &self.process_groups,
         )?;
         let reply = if jailed {
-            let pgid = child.pipe.pgid;
-            killing_on_cancel(&ctx.stop, pgid, || {
+            let pgid = child.pipe.child.pgid();
+            killing_on_cancel(&ctx.stop, &self.process_groups, pgid, || {
                 child.call(CALL, line, self.call_deadline)
             })
         } else {
@@ -398,12 +398,17 @@ impl PluginCalls for PluginCallAdapter {
 /// jailed call's child belongs to the scope that asked for it, which ends with its stop. The
 /// watcher is told when `work` returns and joined before this does, so it never outlives the
 /// call, which ends the child itself.
-fn killing_on_cancel<T>(stop: &StopToken, pgid: Pid, work: impl FnOnce() -> T) -> T {
+fn killing_on_cancel<T>(
+    stop: &StopToken,
+    groups: &ChildProcessGroups,
+    pgid: Pid,
+    work: impl FnOnce() -> T,
+) -> T {
     let (done, finished) = mpsc::channel::<()>();
     thread::scope(|scope| {
         scope.spawn(move || loop {
             if stop.is_cancelled() {
-                ChildProcessGroups::kill_pgid_now(pgid);
+                groups.kill_registered_now(pgid);
                 return;
             }
             if let Err(RecvTimeoutError::Disconnected) = finished.recv_timeout(STOP_POLL) {
@@ -510,18 +515,16 @@ impl Live {
             .stdio(SpawnStdio::PipedDuplex);
 
         // The run's token, so its deadline and a force-abandon reach a wedged child.
-        let (mut child, pgid) = process_groups
-            .spawn_in_group(token, &spec, &ctx.sandbox)
+        let mut child = process_groups
+            .spawn_piped(token, &spec, &ctx.sandbox)
             .map_err(|err| format!("its executable {} could not be run: {err}", exec.display()))?;
-        let Some(stdin) = child.stdin.take() else {
+        let Some(stdin) = child.take_stdin() else {
             // Unreachable with `PipedDuplex`; a child nothing can talk to is ended here.
-            ChildProcessGroups::kill_pgid_now(pgid);
-            let _ = child.wait();
-            process_groups.deregister(pgid);
+            let _ = process_groups.end(child);
             return Err("its stdin could not be opened".to_owned());
         };
-        let (replies, framer) = spawn_framer(child.stdout.take(), MAX_CALL_LINE);
-        let stderr = child.stderr.take();
+        let (replies, framer) = spawn_framer(child.take_stdout(), MAX_CALL_LINE);
+        let stderr = child.take_stderr();
         // `None` headless still drains, so the child never wedges on a full stderr pipe.
         let capture = ctx.captured_output.as_ref().map(|capture| {
             (
@@ -546,7 +549,6 @@ impl Live {
             pipe: Pipe {
                 stdin,
                 replies,
-                pgid,
                 child,
                 readers: vec![framer, diagnostics],
                 reap_grace: REAP_GRACE,
@@ -570,7 +572,10 @@ impl Live {
             pipe,
             process_groups,
         } = self;
-        pipe.end(&process_groups, ChildProcessGroups::kill_pgid_now)
+        // Killed before `end`, which would first wait out a cancelled branch's ladder.
+        pipe.end(&process_groups, |pgid| {
+            process_groups.kill_registered_now(pgid);
+        })
     }
 }
 
@@ -700,6 +705,35 @@ mod tests {
         args: Vec<(Option<String>, Value)>,
     ) -> (Result<ActionEnd, String>, usize) {
         call_in(tmp, body, action, args, &ctx(tmp))
+    }
+
+    /// A call's child that leaves a process in a session of its own, holding its pipes, does
+    /// not hold the call.
+    #[test]
+    fn a_process_a_call_leaves_does_not_hold_it() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let left = tmp.path().join("left");
+        let body = format!(
+            "#!/bin/sh\nIFS= read -r request\n\
+             setsid sh -c 'echo $$ > \"{left}\"; exec sleep 60' &\n\
+             while [ ! -s \"{left}\" ]; do sleep 0.01; done\n\
+             printf '%s\\n' '{{\"ok\":true}}'\n",
+            left = left.display()
+        );
+        let started = Instant::now();
+        let (end, tracked) = call(
+            tmp.path(),
+            &body,
+            "move_to",
+            vec![(None, card()), (None, text("Done ✓"))],
+        );
+        let took = started.elapsed();
+        let pid = std::fs::read_to_string(&left).expect("the plugin left a process");
+        // SAFETY: `kill` takes a pid and a signal, no pointer.
+        unsafe { libc::kill(pid.trim().parse().expect("a pid"), libc::SIGKILL) };
+        assert!(end.expect("a bound call").ok);
+        assert_eq!(tracked, 0);
+        assert!(took < Duration::from_secs(30), "{took:?}");
     }
 
     #[test]

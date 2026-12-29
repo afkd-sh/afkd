@@ -4,6 +4,9 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
+use nix::sys::signal::{kill, Signal};
+use nix::unistd::Pid;
+
 use super::{lock, Ceiling, CgroupFs, RunScopes, ScopeSpec, ServiceManager};
 
 /// What a test reads back from, and steers, a [`FakeManager`].
@@ -105,10 +108,20 @@ impl ServiceManager for FakeManager {
         Ok(dir)
     }
 
-    /// Ends the scope as systemd would: its directory goes with it.
+    /// Ends the scope as systemd would: its processes are killed and its directory goes. The
+    /// processes are those its `cgroup.procs` lists by pid, standing in for the kernel's
+    /// record; the `0` a child writes to join names none.
     fn end_scope(&self, name: &str) -> io::Result<()> {
         lock(&self.steer.ended).push(name.to_owned());
-        fs::remove_dir_all(self.dir.join(name))
+        let dir = self.dir.join(name);
+        let listed = fs::read_to_string(dir.join("cgroup.procs")).unwrap_or_default();
+        for pid in listed.lines().filter_map(|line| line.parse::<i32>().ok()) {
+            // Never 0 or below, which would signal a whole group, nor init.
+            if pid > 1 {
+                let _ = kill(Pid::from_raw(pid), Signal::SIGKILL);
+            }
+        }
+        fs::remove_dir_all(dir)
     }
 
     fn release(&self, name: &str) {

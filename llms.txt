@@ -235,8 +235,8 @@ endpoint on the header line. Every relative age in it is computed on the answeri
 daemon's clock, so a skewed client still reads them right; exit 0 when the daemon
 answered, 1 when it could not be reached.
 
-Under systemd (ADR-0058) the daemon makes each run a transient scope of its own, with a
-memory ceiling, on the manager of the unit it runs in, and binds every scope to that unit
+Under systemd (ADR-0058) the daemon gives each command and agent a transient scope of its
+own, with a memory ceiling, on the manager of its unit, and binds every scope to that unit
 (`BindsTo=`, `PartOf=`, `Before=`), so stopping or losing the unit stops every scope. The
 shipped unit is a user unit of the `afkd` user (`loginctl enable-linger afkd`,
 `systemctl --user`); a daemon outside any systemd unit, or a non-root one under the system
@@ -911,7 +911,8 @@ run, so write it to tolerate an `on_start` that never finished. A bare `return` 
 early with success; `fail` ends it with a fault. **A foreground command that never returns
 holds the graceful drain until its timeout** (10m unless its `sh` or `exec` call writes
 another): start a long-running process in `on_start proc()` with `sh(…, detached=true)`,
-which returns once it is spawned, and kill it in `on_stop proc()` (§12).
+which returns once it is spawned, and kill it in `on_stop proc()` (§12). What any other
+command leaves running, such as a `&` job, is stopped when the command ends.
 
 **`keep_runs`.** Every run gets a directory — its `run.log`, `trace.jsonl` and scratch.
 By default (`On_Fail`) it runs under `$TMPDIR/afkd/runs/<identity>/<run id>/`, is deleted

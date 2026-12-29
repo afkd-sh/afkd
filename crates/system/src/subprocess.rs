@@ -7,14 +7,19 @@
 //! with the child; under [`MemoryCeilings::Remote`], a jail's, the daemon that runs the jail
 //! makes the scope. A confined child starts with only the daemon's environment variables its
 //! sandbox passes on.
+//!
+//! What a command, an agent or a plugin child starts ends with it. Its caller spawns it with
+//! [`ChildProcessGroups::spawn_piped`] and ends it with [`ChildProcessGroups::end`], which
+//! stops its group and then its scope, which a process cannot leave by itself.
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::os::fd::{AsRawFd, OwnedFd};
 use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
-use std::process::{Child, Command, Output, Stdio};
-use std::sync::{Arc, Mutex};
+use std::process::{Child, Command, ExitStatus, Output, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use afkd_engine::context::RunToken;
@@ -27,6 +32,7 @@ use nix::sys::signal::{killpg, Signal};
 pub use nix::unistd::Pid;
 
 use crate::cgroup::{MemoryCeilings, OomKill, OpenLeaf};
+use crate::piped::{self, PipedChild};
 
 /// Bound on the `ETXTBSY` exec retry at the spawn chokepoint. `execve` fails with it
 /// while any process holds a write fd to the binary, and a concurrent `fork()` briefly
@@ -440,14 +446,23 @@ fn join_on_exec(command: &mut Command, procs: OwnedFd, required: bool) {
 
 /// One tracked process group: the run that spawned it and its group id.
 struct Group {
+    /// Names this registration, so that a ladder never signals a later group given the same
+    /// pgid.
+    id: u64,
     token: String,
     pgid: Pid,
+    /// How many ladders are running on the group; [`ChildProcessGroups::end`] waits them out.
+    ladders: usize,
 }
 
 /// The child process-group adapter: every live child group, plus the confinement
 /// backend and memory ceilings applied at the spawn chokepoint.
 pub struct ChildProcessGroups {
     groups: Mutex<Vec<Group>>,
+    /// Told each time a ladder leaves a group.
+    ladder_done: Condvar,
+    /// The id of the next group registered.
+    next_group: AtomicU64,
     /// The groups launched detached, by service, for
     /// [`ProcessGroups::keeps_detached_alive`]. afkd never reaps a detached child, so an
     /// entry stays until a probe finds its group gone.
@@ -491,6 +506,8 @@ impl ChildProcessGroups {
     pub fn build(confiner: Option<Box<dyn Confiner>>, ceilings: Arc<MemoryCeilings>) -> Arc<Self> {
         Arc::new(Self {
             groups: Mutex::new(Vec::new()),
+            ladder_done: Condvar::new(),
+            next_group: AtomicU64::new(0),
             detached: Mutex::new(Vec::new()),
             confiner,
             ceilings,
@@ -522,12 +539,65 @@ impl ChildProcessGroups {
         }
     }
 
-    /// Forgets a group once its child has been reaped, and ends its scope, which kills
-    /// whatever the child left behind: the child's OOM kill, when its ceiling killed it.
+    /// Forgets a group and ends its scope: the child's OOM kill, when its ceiling killed it.
+    /// It sends the group no signal. Its callers have already reaped their child (the jail
+    /// child, a companion, a plugin clone, the readiness probe and [`Self::output_tracked`]),
+    /// so the group's id may by then belong to another group. [`Self::end`] is the one path
+    /// with a last kill of the group.
     pub fn deregister(&self, pgid: Pid) -> Option<OomKill> {
         lock(&self.groups).retain(|g| g.pgid != pgid);
+        self.end_scope(pgid)
+    }
+
+    /// Ends `pgid`'s scope, which kills every process still in it.
+    fn end_scope(&self, pgid: Pid) -> Option<OomKill> {
         self.take_leaf(pgid)
             .and_then(|leaf| self.ceilings.leave(&leaf))
+    }
+
+    /// Spawns `spec`'s child as [`Self::spawn_in_group`] does, for a caller that reads its
+    /// output and ends it with [`Self::end`].
+    ///
+    /// # Errors
+    ///
+    /// Returns the [`std::io::Error`] of a spawn that fails, or of a child that cannot be
+    /// watched, which is then killed.
+    pub fn spawn_piped(
+        &self,
+        token: &str,
+        spec: &SpawnSpec,
+        sandbox: &SandboxStack,
+    ) -> std::io::Result<PipedChild> {
+        let (mut child, pgid) = self.spawn_in_group(token, spec, sandbox)?;
+        match piped::watch(pgid, child.stdin.as_ref()) {
+            Ok(pidfd) => Ok(PipedChild::new(child, pgid, pidfd)),
+            Err(err) => {
+                self.kill_registered_now(pgid);
+                let _ = child.wait();
+                self.deregister(pgid);
+                Err(err)
+            }
+        }
+    }
+
+    /// Stops everything `child` left and reaps it, whether or not it has ended: how it ended,
+    /// and its OOM kill when its ceiling killed it. A ladder running on its group is waited
+    /// out first. The group is killed and forgotten while the child is unreaped, so the id is
+    /// still its own; then its scope ends, with whatever left the group.
+    pub fn end(&self, child: PipedChild) -> (std::io::Result<ExitStatus>, Option<OomKill>) {
+        let pgid = child.pgid();
+        let mut groups = lock(&self.groups);
+        while groups.iter().any(|g| g.pgid == pgid && g.ladders > 0) {
+            groups = self
+                .ladder_done
+                .wait(groups)
+                .unwrap_or_else(PoisonError::into_inner);
+        }
+        let _ = killpg(pgid, Signal::SIGKILL);
+        groups.retain(|g| g.pgid != pgid);
+        drop(groups);
+        let status = child.reap();
+        (status, self.end_scope(pgid))
     }
 
     /// The files a jail child, and only a jail child, needs to reach read-only at their exact
@@ -653,10 +723,7 @@ impl ChildProcessGroups {
             match command.spawn() {
                 Ok(child) => {
                     let pgid = Pid::from_raw(child.id() as i32);
-                    groups.push(Group {
-                        token: token.to_owned(),
-                        pgid,
-                    });
+                    self.record(&mut groups, token, pgid);
                     if let Some(leaf) = leaf {
                         lock(&self.leaves).push((pgid, leaf));
                     }
@@ -700,22 +767,75 @@ impl ChildProcessGroups {
         output
     }
 
-    /// SIGKILL one group by pgid; a group already gone is ignored. Not token-scoped, because
-    /// `parallel` branches share a run token and a token kill would hit a sibling's child.
-    /// For a per-call child that has already answered and has nothing left to flush, so the
-    /// escalation ladder would only hold the step.
+    /// SIGKILL one group by pgid; a group already gone is ignored. For a caller that knows its
+    /// child is unreaped, so the id is still the child's, as the owner of a jail's child does.
+    /// Any other uses [`Self::kill_registered_now`].
     pub fn kill_pgid_now(pgid: Pid) {
         let _ = killpg(pgid, Signal::SIGKILL);
     }
 
-    /// The groups registered under `token` or a token derived from it
-    /// ([`RunToken::covers`]), collected so no signal is sent under the lock.
-    fn covered(&self, token: &str) -> Vec<Pid> {
+    /// SIGKILL the group `pgid` only while it is registered, so that an id already given back
+    /// is never signalled. Not token-scoped, because the children of one run share its token
+    /// and a token kill would hit another's. For a per-call child that has already answered
+    /// and has nothing left to flush, so the escalation ladder would only hold the step.
+    pub fn kill_registered_now(&self, pgid: Pid) {
+        let groups = lock(&self.groups);
+        if groups.iter().any(|g| g.pgid == pgid) {
+            let _ = killpg(pgid, Signal::SIGKILL);
+        }
+    }
+
+    /// Stops the registered group `pgid` the way a timed-out `sh(...)` call's is stopped:
+    /// SIGTERM, then SIGKILL after `grace` if it is still there ([`TERMINATE`]).
+    pub(crate) fn terminate_registered(&self, pgid: Pid, grace: Duration) {
+        let id = lock(&self.groups)
+            .iter()
+            .find(|g| g.pgid == pgid)
+            .map(|g| g.id);
+        if let Some(id) = id {
+            self.escalate(id, &TERMINATE, &[grace]);
+        }
+    }
+
+    /// Records the group `pgid` of `token` in `groups`.
+    fn record(&self, groups: &mut Vec<Group>, token: &str, pgid: Pid) {
+        groups.push(Group {
+            id: self.next_group.fetch_add(1, Ordering::Relaxed),
+            token: token.to_owned(),
+            pgid,
+            ladders: 0,
+        });
+    }
+
+    /// The registrations under `token` or a token derived from it ([`RunToken::covers`]),
+    /// collected so no grace is waited out under the lock.
+    fn covered(&self, token: &str) -> Vec<u64> {
         lock(&self.groups)
             .iter()
             .filter(|g| RunToken::covers(token, &g.token))
-            .map(|g| g.pgid)
+            .map(|g| g.id)
             .collect()
+    }
+
+    /// Runs the ladder `signals` on the group registered as `id`, if it still is, counted on
+    /// the group for as long as it runs.
+    fn escalate(&self, id: u64, signals: &[Signal], graces: &[Duration]) {
+        let Some(pgid) = lock(&self.groups).iter_mut().find(|g| g.id == id).map(|g| {
+            g.ladders += 1;
+            g.pgid
+        }) else {
+            return;
+        };
+        let ops = Registered {
+            groups: self,
+            id,
+            pgid,
+        };
+        run_escalation(&ops, signals, graces);
+        if let Some(group) = lock(&self.groups).iter_mut().find(|g| g.id == id) {
+            group.ladders -= 1;
+        }
+        self.ladder_done.notify_all();
     }
 }
 
@@ -723,16 +843,17 @@ impl ProcessGroups for ChildProcessGroups {
     /// Stops every group under `token` with the escalating signal sequence: the per-agent
     /// deadline path.
     fn kill_group(&self, token: &str) {
-        for pgid in self.covered(token) {
-            run_escalation(&RealOps(pgid), &ESCALATION, &GRACES);
+        for id in self.covered(token) {
+            self.escalate(id, &ESCALATION, &GRACES);
         }
     }
 
     /// SIGKILL every group under `token` at once, with no grace in which a killed agent
     /// could finish a side effect: the `Force` path.
     fn kill_group_now(&self, token: &str) {
-        for pgid in self.covered(token) {
-            let _ = killpg(pgid, Signal::SIGKILL);
+        let groups = lock(&self.groups);
+        for group in groups.iter().filter(|g| RunToken::covers(token, &g.token)) {
+            let _ = killpg(group.pgid, Signal::SIGKILL);
         }
     }
 
@@ -742,8 +863,8 @@ impl ProcessGroups for ChildProcessGroups {
     fn terminate_group(&self, token: &str, grace: Duration) {
         let targets = self.covered(token);
         std::thread::scope(|scope| {
-            for pgid in targets {
-                scope.spawn(move || terminate(pgid, grace));
+            for id in targets {
+                scope.spawn(move || self.escalate(id, &TERMINATE, &[grace]));
             }
         });
     }
@@ -756,7 +877,7 @@ impl ProcessGroups for ChildProcessGroups {
     }
 
     /// Whether a group `service` launched detached is still alive — probed with
-    /// signal 0, as the escalation ladder probes, so `EPERM` reads as alive. A group
+    /// signal 0 alone, so `EPERM` reads as alive, and so does a group of zombies. A group
     /// found gone is pruned on the way.
     fn keeps_detached_alive(&self, service: &str) -> bool {
         let mut detached = lock(&self.detached);
@@ -768,7 +889,7 @@ impl ProcessGroups for ChildProcessGroups {
 /// The three operations the escalation driver needs, behind a seam so its grace policy
 /// is testable without real signals or sleeps.
 trait EscalationOps {
-    /// Whether the group still has any process (the signal-0 probe in production).
+    /// Whether the group still has a live process ([`group_live`] in production).
     fn present(&self) -> bool;
     /// Sends `signal` to the whole group.
     fn signal(&self, signal: Signal);
@@ -796,34 +917,107 @@ fn run_escalation(ops: &impl EscalationOps, signals: &[Signal], graces: &[Durati
     }
 }
 
-/// Stops one real group the way a timed-out `sh(...)` call's is stopped: SIGTERM, then
-/// SIGKILL after `grace` if it is still there ([`TERMINATE`]).
-pub(crate) fn terminate(pgid: Pid, grace: Duration) {
-    run_escalation(&RealOps(pgid), &TERMINATE, &[grace]);
+/// The production [`EscalationOps`]: real `killpg` signals to a group for as long as it is
+/// registered, and a polled wait.
+struct Registered<'a> {
+    groups: &'a ChildProcessGroups,
+    id: u64,
+    pgid: Pid,
 }
 
-/// The production [`EscalationOps`]: real `killpg` signals and a polled wait.
-struct RealOps(Pid);
+impl Registered<'_> {
+    /// Whether the registration this ladder runs on still stands.
+    fn registered(&self, groups: &[Group]) -> bool {
+        groups.iter().any(|g| g.id == self.id)
+    }
+}
 
-impl EscalationOps for RealOps {
+impl EscalationOps for Registered<'_> {
     fn present(&self) -> bool {
-        group_present(self.0)
+        self.registered(&lock(&self.groups.groups)) && group_live(self.pgid)
     }
 
     fn signal(&self, signal: Signal) {
-        let _ = killpg(self.0, signal);
+        let groups = lock(&self.groups.groups);
+        if self.registered(&groups) {
+            let _ = killpg(self.pgid, signal);
+        }
     }
 
     /// Polls up to `grace` for the group to disappear; `true` if it did.
     fn wait_until_gone(&self, grace: Duration) -> bool {
         let deadline = Instant::now() + grace;
         while Instant::now() < deadline {
-            if !group_present(self.0) {
+            if !self.present() {
                 return true;
             }
             std::thread::sleep(POLL);
         }
-        !group_present(self.0)
+        !self.present()
+    }
+}
+
+/// Whether `pgid`'s group still has a live process. A group of zombies only is gone to a
+/// ladder: a signal does nothing to it, and an unreaped leader would keep it in being for
+/// every grace. Only a leader seen to be a zombie has its group searched for another member.
+fn group_live(pgid: Pid) -> bool {
+    if !group_present(pgid) {
+        return false;
+    }
+    match ProcStat::read(pgid.as_raw()) {
+        Some(leader) if !leader.live => has_live_member(pgid),
+        _ => true,
+    }
+}
+
+/// Whether `/proc` shows a live process in `pgid`'s group; one that cannot be read counts as
+/// showing it.
+fn has_live_member(pgid: Pid) -> bool {
+    let Ok(entries) = std::fs::read_dir("/proc") else {
+        return true;
+    };
+    entries.into_iter().any(|entry| {
+        let Ok(entry) = entry else {
+            return true;
+        };
+        entry
+            .file_name()
+            .to_str()
+            .and_then(|name| name.parse().ok())
+            .and_then(ProcStat::read)
+            .is_some_and(|stat| stat.live && stat.pgrp == pgid.as_raw())
+    })
+}
+
+/// What a ladder reads of a process from `/proc/<pid>/stat`.
+#[derive(Debug, PartialEq, Eq)]
+struct ProcStat {
+    pgrp: i32,
+    /// Whether it still runs: not a zombie, or one whose other threads have not ended.
+    live: bool,
+}
+
+impl ProcStat {
+    /// The process `pid`, or `None` when it is gone or cannot be read.
+    fn read(pid: i32) -> Option<Self> {
+        Self::parse(&std::fs::read(format!("/proc/{pid}/stat")).ok()?)
+    }
+
+    /// A `stat` line: `pid (name) state ppid pgrp …`, its twentieth field the thread count.
+    /// The name is any bytes, spaces and `)` included, so the fields are read after the last
+    /// `)`.
+    fn parse(stat: &[u8]) -> Option<Self> {
+        let after = &stat[stat.iter().rposition(|&byte| byte == b')')? + 1..];
+        let fields: Vec<&str> = std::str::from_utf8(after)
+            .ok()?
+            .split_ascii_whitespace()
+            .collect();
+        let dead = matches!(*fields.first()?, "Z" | "X");
+        let threads: u32 = fields.get(17)?.parse().ok()?;
+        Some(Self {
+            pgrp: fields.get(2)?.parse().ok()?,
+            live: !dead || threads > 1,
+        })
     }
 }
 
@@ -836,6 +1030,8 @@ fn group_present(pgid: Pid) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::prefix::drain_capturing;
+    use afkd_engine::log::{LogSink, LogStream};
     use afkd_engine::sandbox::SandboxPolicy;
     use afkd_lang::{SettingsEntry, SettingsTree, SettingsValue};
     use afkd_sandbox::{ConfinementError, ResolvedPolicy};
@@ -846,10 +1042,7 @@ mod tests {
     impl ChildProcessGroups {
         /// Records a freshly spawned child group under `token`.
         fn register(&self, token: &str, pgid: Pid) {
-            lock(&self.groups).push(Group {
-                token: token.to_owned(),
-                pgid,
-            });
+            self.record(&mut lock(&self.groups), token, pgid);
         }
 
         /// Builds `spec`'s child in its own process group, registers it under `token`,
@@ -860,7 +1053,7 @@ mod tests {
             token: &str,
             spec: &SpawnSpec,
             sandbox: &SandboxStack,
-        ) -> std::io::Result<std::process::ExitStatus> {
+        ) -> std::io::Result<ExitStatus> {
             let (mut child, pgid) = self.spawn_in_group(token, spec, sandbox)?;
             let status = child.wait();
             self.deregister(pgid);
@@ -2022,7 +2215,7 @@ mod tests {
 
         assert!(!status.success(), "SIGKILLed sleep must not exit success");
         assert!(
-            RealOps(target_pgid).wait_until_gone(GRACES[0]),
+            gone_within(target_pgid, GRACES[0]),
             "the named token's group must be gone after kill_group_now"
         );
         assert!(
@@ -2113,9 +2306,252 @@ mod tests {
 
         assert!(!status.success(), "SIGKILLed tree must not exit success");
         assert!(
-            RealOps(pgid).wait_until_gone(GRACES[0]),
+            gone_within(pgid, GRACES[0]),
             "the whole process group/tree must be gone after kill_all"
         );
+    }
+
+    /// Whether `pgid`'s group, zombies included, is gone within `limit`.
+    fn gone_within(pgid: Pid, limit: Duration) -> bool {
+        let deadline = Instant::now() + limit;
+        while group_present(pgid) {
+            if Instant::now() >= deadline {
+                return false;
+            }
+            thread::sleep(POLL);
+        }
+        true
+    }
+
+    /// Whether the process `pid` has ended, reaped or not, within `limit`.
+    fn ended_within(pid: Pid, limit: Duration) -> bool {
+        let deadline = Instant::now() + limit;
+        while ProcStat::read(pid.as_raw()).is_some_and(|stat| stat.live) {
+            if Instant::now() >= deadline {
+                return false;
+            }
+            thread::sleep(POLL);
+        }
+        true
+    }
+
+    /// `sh -c script` with both outputs piped.
+    fn shell(script: &str) -> SpawnSpec {
+        SpawnSpec::new("sh")
+            .arg("-c")
+            .arg(script)
+            .stdio(SpawnStdio::PipedCapture)
+    }
+
+    /// The pid written to `file`, once it is there.
+    fn written_pid(file: &std::path::Path) -> Pid {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let text = std::fs::read_to_string(file).unwrap_or_default();
+            if let Ok(pid) = text.trim().parse() {
+                return Pid::from_raw(pid);
+            }
+            assert!(
+                Instant::now() < deadline,
+                "no pid written to {}",
+                file.display()
+            );
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    #[test]
+    fn a_stat_line_is_read_past_a_name_holding_spaces_and_parentheses() {
+        let line = |state: &str, threads: u32| {
+            format!("41 (a) Z (ünï) {state} 1 40 40 0 -1 0 0 0 0 0 0 0 0 0 20 0 {threads} 0 9\n")
+        };
+        for (state, threads, live) in [("S", 1, true), ("Z", 1, false), ("Z", 3, true)] {
+            assert_eq!(
+                ProcStat::parse(line(state, threads).as_bytes()),
+                Some(ProcStat { pgrp: 40, live }),
+                "{state} {threads}"
+            );
+        }
+        assert_eq!(ProcStat::parse(b"41 (cut short) S 1"), None);
+    }
+
+    /// A ladder on a child that has ended and is not yet reaped returns at once: its group is
+    /// the zombie alone, which no grace would see go.
+    #[test]
+    fn a_ladder_on_an_exited_unreaped_child_returns_at_once() {
+        let groups = ChildProcessGroups::new();
+        let child = groups
+            .spawn_piped("run-z", &shell("exit 0"), &SandboxStack::default())
+            .unwrap();
+        child.wait_exit().unwrap();
+        let started = Instant::now();
+        groups.terminate_group("run-z", Duration::from_secs(30));
+        assert!(started.elapsed() < Duration::from_secs(5));
+        assert!(group_present(child.pgid()), "the zombie is still unreaped");
+        assert!(groups.end(child).0.unwrap().success());
+    }
+
+    /// A live grandchild in the group of an exited leader still gets the ladder's grace.
+    #[test]
+    fn a_ladder_gives_a_live_grandchild_its_grace() {
+        let groups = ChildProcessGroups::new();
+        let child = groups
+            .spawn_piped(
+                "run-g",
+                &shell("trap '' TERM; sleep 30 &"),
+                &SandboxStack::default(),
+            )
+            .unwrap();
+        child.wait_exit().unwrap();
+        let grace = Duration::from_millis(300);
+        let started = Instant::now();
+        groups.terminate_group("run-g", grace);
+        assert!(started.elapsed() >= grace, "{:?}", started.elapsed());
+        let _ = groups.end(child);
+    }
+
+    /// A group no longer registered gets no signal, whatever token it was under.
+    #[test]
+    fn a_deregistered_group_gets_no_signal() {
+        let groups = ChildProcessGroups::new();
+        let (mut child, pgid) = tracked_sleep(&groups, "run-d");
+        groups.deregister(pgid);
+        groups.kill_group_now("run-d");
+        groups.terminate_group("run-d", Duration::from_secs(5));
+        groups.kill_registered_now(pgid);
+        assert!(!ended_within(pgid, Duration::from_millis(200)));
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+
+    /// Forgetting a group whose child is reaped signals nothing: its number may by then be a
+    /// stranger's, here a live group standing in for the one that took it.
+    #[test]
+    fn deregister_signals_no_group_that_took_the_reaped_childs_number() {
+        let groups = ChildProcessGroups::new();
+        let (mut stranger, reused) = tracked_sleep(&groups, "run-r");
+        groups.deregister(reused);
+        assert!(!ended_within(reused, Duration::from_millis(200)));
+        assert_eq!(groups.tracked_groups(), 0);
+        let _ = stranger.kill();
+        let _ = stranger.wait();
+    }
+
+    /// A process in a session of its own that holds the output open does not hold the reader
+    /// past [`DRAIN_GRACE`](crate::piped::DRAIN_GRACE), and what was written is all read.
+    #[test]
+    fn a_pipe_held_from_outside_the_group_ends_within_the_bound() {
+        use std::io::Read as _;
+        let dir = tempfile::TempDir::new().unwrap();
+        let file = dir.path().join("escaped");
+        let script = format!(
+            "setsid sh -c 'echo $$ > \"$1\"; exec sleep 30' sh '{0}' &\n\
+             while [ ! -s '{0}' ]; do sleep 0.01; done\n\
+             i=0; while [ $i -lt 4000 ]; do echo 'línea ✓'; i=$((i+1)); done; printf 'último'",
+            file.display()
+        );
+        let groups = ChildProcessGroups::new();
+        let mut child = groups
+            .spawn_piped("run-p", &shell(&script), &SandboxStack::default())
+            .unwrap();
+        let mut out = child.take_stdout().expect("stdout is piped");
+        let started = Instant::now();
+        let mut text = String::new();
+        out.read_to_string(&mut text).unwrap();
+        let took = started.elapsed();
+        let escaped = written_pid(&file);
+        let _ = nix::sys::signal::kill(escaped, Signal::SIGKILL);
+        assert!(took >= piped::DRAIN_GRACE, "{took:?}");
+        assert!(took < Duration::from_secs(15), "{took:?}");
+        assert_eq!(text, "línea ✓\n".repeat(4000) + "último");
+        assert!(groups.end(child).0.unwrap().success());
+    }
+
+    /// A sink that keeps what it is written, and is stuck on its first line for longer than
+    /// [`DRAIN_GRACE`](crate::piped::DRAIN_GRACE), as a paused terminal is.
+    #[derive(Default)]
+    struct StuckSink(Mutex<Vec<u8>>);
+
+    impl LogSink for StuckSink {
+        fn write_line(&self, _: LogStream, line: &[u8]) {
+            let mut kept = lock(&self.0);
+            if kept.is_empty() {
+                thread::sleep(piped::DRAIN_GRACE + Duration::from_millis(500));
+            }
+            kept.extend_from_slice(line);
+        }
+    }
+
+    /// What an ended child left in the pipe is all read, however long the reader's sink holds
+    /// it up.
+    #[test]
+    fn a_slow_reader_loses_nothing_an_ended_child_wrote() {
+        let script = "i=0; while [ $i -lt 4000 ]; do echo 'línea ✓'; i=$((i+1)); done";
+        let groups = ChildProcessGroups::new();
+        let mut child = groups
+            .spawn_piped("run-s", &shell(script), &SandboxStack::default())
+            .unwrap();
+        let out = child.take_stdout().expect("stdout is piped");
+        // It fits the pipe, so the child ends with all of it unread.
+        child.wait_exit().unwrap();
+        let sink = StuckSink::default();
+        let (lines, _) = drain_capturing(
+            std::io::BufReader::new(out),
+            Some((&sink, b"")),
+            LogStream::Stdout,
+            None,
+            false,
+        );
+        assert_eq!(lines, 4000);
+        assert_eq!(*lock(&sink.0), "línea ✓\n".repeat(4000).into_bytes());
+        assert!(groups.end(child).0.unwrap().success());
+    }
+
+    /// A process in a session of its own that writes without pause does not hold the reader
+    /// past [`DRAIN_GRACE`](crate::piped::DRAIN_GRACE).
+    #[test]
+    fn a_left_writer_that_never_pauses_does_not_hold_the_reader() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let file = dir.path().join("escaped");
+        let script = format!(
+            "setsid sh -c 'echo $$ > \"$1\"; exec yes' sh '{0}' &\n\
+             while [ ! -s '{0}' ]; do sleep 0.01; done",
+            file.display()
+        );
+        let groups = ChildProcessGroups::new();
+        let mut child = groups
+            .spawn_piped("run-y", &shell(&script), &SandboxStack::default())
+            .unwrap();
+        let mut out = child.take_stdout().expect("stdout is piped");
+        let (done, read) = std::sync::mpsc::channel();
+        let reader = thread::spawn(move || {
+            let _ = done.send(std::io::copy(&mut out, &mut std::io::sink()).is_ok());
+        });
+        let read = read.recv_timeout(Duration::from_secs(15));
+        let _ = nix::sys::signal::kill(written_pid(&file), Signal::SIGKILL);
+        reader.join().unwrap();
+        assert_eq!(read, Ok(true));
+        assert!(groups.end(child).0.unwrap().success());
+    }
+
+    /// Ending a child kills what it left in its group, and tells how it ended.
+    #[test]
+    fn end_kills_what_the_child_left_in_its_group() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let file = dir.path().join("left");
+        let script = format!("sleep 30 & echo $! > '{}'; exit 3", file.display());
+        let groups = ChildProcessGroups::new();
+        let child = groups
+            .spawn_piped("run-e", &shell(&script), &SandboxStack::default())
+            .unwrap();
+        assert_eq!(child.wait_exit().unwrap().code(), Some(3));
+        assert_eq!(child.try_exit().unwrap().unwrap().code(), Some(3));
+        let left = written_pid(&file);
+        let (status, oom) = groups.end(child);
+        assert_eq!(status.unwrap().code(), Some(3));
+        assert_eq!(oom, None);
+        assert!(ended_within(left, Duration::from_secs(5)));
+        assert_eq!(groups.tracked_groups(), 0);
     }
 
     /// Plants an `+x` `exit 0` script and returns it alongside a **writable** handle

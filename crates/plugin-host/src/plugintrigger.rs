@@ -41,7 +41,7 @@
 //! fails, and the next beat restarts it on a doubling backoff. stdout is protocol; stderr is
 //! streamed into the service log under `[<plugin>:err]`.
 use std::collections::BTreeMap;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
@@ -76,7 +76,10 @@ use afkd_lang::{
     SettingsValue, StructType, Value, ValueType,
 };
 use afkd_system::cgroup::OomKill;
-use afkd_system::{drain_capturing, source_prefix, ChildProcessGroups, SpawnSpec, SpawnStdio};
+use afkd_system::{
+    drain_capturing, source_prefix, ChildInput, ChildProcessGroups, PipedChild, SpawnSpec,
+    SpawnStdio,
+};
 use afkd_wire::proto::MAX_LINE;
 
 use crate::pluginaction::{
@@ -834,11 +837,10 @@ struct LiveChild {
 /// A spawned plugin child's wire, shared with [`plugincall`](crate::plugincall): the
 /// exchange and teardown are one rule for both.
 pub(crate) struct Pipe {
-    pub(crate) stdin: std::process::ChildStdin,
+    pub(crate) stdin: ChildInput,
     /// The reader thread's framed lines, over a bounded channel.
     pub(crate) replies: mpsc::Receiver<ReplyLine>,
-    pub(crate) pgid: afkd_system::Pid,
-    pub(crate) child: std::process::Child,
+    pub(crate) child: PipedChild,
     /// The stdout framer and the stderr reader, joined at teardown.
     pub(crate) readers: Vec<JoinHandle<()>>,
     /// How long a child whose stdout closed is given to be reaped, so a crash reports its
@@ -850,7 +852,7 @@ pub(crate) struct Pipe {
 /// writing with no call outstanding parks its reader rather than growing a buffer for days.
 #[must_use]
 pub fn spawn_framer(
-    stdout: Option<std::process::ChildStdout>,
+    stdout: Option<impl Read + Send + 'static>,
     cap: usize,
 ) -> (mpsc::Receiver<ReplyLine>, JoinHandle<()>) {
     let (tx, replies) = mpsc::sync_channel::<ReplyLine>(1);
@@ -945,24 +947,24 @@ impl Pipe {
         }
     }
 
-    /// How a child whose stdout closed ended. `try_wait` polled, not `wait`, so a child that
-    /// closed stdout and stayed alive cannot block the call.
-    fn gone_note(&mut self) -> String {
+    /// How a child whose stdout closed ended, looked at without reaping it. `try_exit`
+    /// polled, not `wait_exit`, so a child that closed stdout and stayed alive cannot block
+    /// the call.
+    fn gone_note(&self) -> String {
         let deadline = Instant::now() + self.reap_grace;
-        while matches!(self.child.try_wait(), Ok(None)) && Instant::now() < deadline {
+        while matches!(self.child.try_exit(), Ok(None)) && Instant::now() < deadline {
             thread::sleep(Duration::from_millis(5));
         }
-        match self.child.try_wait() {
+        match self.child.try_exit() {
             Ok(Some(status)) => exit_sentence(status),
             Ok(None) => "it closed its stdout without answering".to_owned(),
             Err(err) => format!("it could not be reaped: {err}"),
         }
     }
 
-    /// Takes the child down: closes its stdin, kills its group, joins both readers, deregisters.
-    /// The reap runs beside the kill: an unreaped zombie answers the ladder's probe, so
-    /// reaping after would make every ladder gap time out in full. The child's OOM kill,
-    /// when its cgroup ceiling killed it.
+    /// Takes the child down: closes its stdin, has `kill` stop its group, ends the child
+    /// with all it left, and joins both readers. The child's OOM kill, when its cgroup
+    /// ceiling killed it.
     pub(crate) fn end(
         self,
         groups: &ChildProcessGroups,
@@ -975,23 +977,19 @@ impl Pipe {
         let Self {
             stdin,
             replies,
-            pgid,
-            mut child,
+            child,
             readers,
             reap_grace: _,
         } = self;
         drop(stdin);
-        let reaper = thread::spawn(move || {
-            let _ = child.wait();
-        });
-        kill(pgid);
-        let _ = reaper.join();
+        kill(child.pgid());
+        let (_, oom) = groups.end(child);
         // Before the joins: a dropped receiver unblocks the framer's bounded `send`.
         drop(replies);
         for reader in readers {
             let _ = reader.join();
         }
-        groups.deregister(pgid)
+        oom
     }
 }
 
@@ -1095,24 +1093,22 @@ impl Wire {
         let spec = SpawnSpec::new(&self.exec)
             .current_dir(&self.root)
             .stdio(SpawnStdio::PipedDuplex);
-        let (mut child, pgid) = self
+        let mut child = self
             .process_groups
-            .spawn_in_group(&self.token, &spec, &SandboxStack::default())
+            .spawn_piped(&self.token, &spec, &SandboxStack::default())
             .map_err(|err| {
                 format!(
                     "its executable {} could not be run: {err}",
                     self.exec.display()
                 )
             })?;
-        let Some(stdin) = child.stdin.take() else {
+        let Some(stdin) = child.take_stdin() else {
             // Unreachable with `PipedDuplex`; a child nothing can talk to is ended here.
-            self.process_groups.kill_group_now(&self.token);
-            let _ = child.wait();
-            self.process_groups.deregister(pgid);
+            let _ = self.process_groups.end(child);
             return Err("its stdin could not be opened".to_owned());
         };
-        let (replies, framer) = spawn_framer(child.stdout.take(), MAX_CALL_LINE);
-        let stderr = child.stderr.take();
+        let (replies, framer) = spawn_framer(child.take_stdout(), MAX_CALL_LINE);
+        let stderr = child.take_stderr();
         // Streamed, not accumulated: this child lives for the arming, days.
         let prefix = source_prefix(&[], &self.plugin, LogStream::Stderr);
         let sink = MaskedSink::over(&self.sink, &self.mask);
@@ -1133,7 +1129,6 @@ impl Wire {
             pipe: Pipe {
                 stdin,
                 replies,
-                pgid,
                 child,
                 readers: vec![framer, diagnostics],
                 reap_grace: Duration::ZERO,
@@ -2082,9 +2077,7 @@ impl Trigger for PluginTrigger {
 fn frame_replies(mut reader: impl BufRead, cap: usize, tx: &mpsc::SyncSender<ReplyLine>) {
     loop {
         let mut line = Vec::new();
-        let Ok(read) =
-            std::io::Read::take(reader.by_ref(), cap as u64).read_until(b'\n', &mut line)
-        else {
+        let Ok(read) = Read::take(reader.by_ref(), cap as u64).read_until(b'\n', &mut line) else {
             return;
         };
         if read == 0 {
@@ -2111,7 +2104,7 @@ fn frame_replies(mut reader: impl BufRead, cap: usize, tx: &mpsc::SyncSender<Rep
 fn discard_to_newline(mut reader: impl BufRead) -> bool {
     loop {
         let mut junk = Vec::new();
-        match std::io::Read::take(reader.by_ref(), MAX_LINE as u64).read_until(b'\n', &mut junk) {
+        match Read::take(reader.by_ref(), MAX_LINE as u64).read_until(b'\n', &mut junk) {
             Ok(0) | Err(_) => return false,
             Ok(_) => {
                 if junk.last() == Some(&b'\n') {
@@ -3810,6 +3803,36 @@ main = true
             "exactly one `hello`: nothing respawned it — {:?}",
             plugin.calls()
         );
+    }
+
+    /// A plugin that left a process in a session of its own, holding its pipes, does not
+    /// hold the call that takes it down.
+    #[test]
+    fn a_process_a_plugin_leaves_does_not_hold_its_teardown() {
+        let plugin = Plugin::raw(
+            "#!/bin/sh\n\
+             setsid sh -c 'echo $$ > \"<CALLS>.left\"; exec sleep 60' &\n\
+             while [ ! -s \"<CALLS>.left\" ]; do sleep 0.01; done\n\
+             read -r request\nprintf '%s\\n' '{\"ok\":true,\"proto\":2}'\n\
+             read -r request\nsleep 60\n",
+        );
+        let armed = Armed::new(&plugin, credentials());
+        let runner = Arc::new(ScriptRunner::proceeding());
+        let clock = Arc::new(FakeClock::interrupting([
+            Tick::Elapsed,
+            Tick::Elapsed,
+            Tick::Elapsed,
+        ]));
+        let started = Instant::now();
+        let outcome = drive_bounded(&armed.trigger, &runner, &clock, &StopToken::new());
+        let took = started.elapsed();
+        let left = std::fs::read_to_string(format!("{}.left", plugin.calls.display()))
+            .expect("the plugin left a process");
+        // SAFETY: `kill` takes a pid and a signal, no pointer.
+        unsafe { libc::kill(left.trim().parse().expect("a pid"), libc::SIGKILL) };
+        assert_eq!(outcome, DriveOutcome::Drained, "{}", armed.logged());
+        assert_eq!(armed.runs_failed().len(), 1, "{:?}", armed.runs_failed());
+        assert!(took < Duration::from_secs(30), "{took:?}");
     }
 
     #[test]

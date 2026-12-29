@@ -840,6 +840,12 @@ before stopping. A long-running process starts in `on_start proc()` with
 it launch?", never "did it finish?" — has no timeout, and `detached=true` beside a `timeout`
 is an error.
 
+What a command starts belongs to the command: when it ends, times out or is cancelled, all
+of it is stopped, and more output is waited for up to 2 seconds after its own process ends.
+`detached=true` is how something is left running. In a script, or under a daemon that cannot
+make systemd scopes ([cli.md](cli.md#running-under-a-service-manager)), only the command's
+process group is stopped, so a process that moved to a group or session of its own lives on.
+
 <!-- validate: decl -->
 ```conf
 vite :: service(interval) {

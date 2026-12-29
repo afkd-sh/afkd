@@ -495,6 +495,8 @@ Full rules: [shell lines](reference.md#410-shell-lines), [`fail`](reference.md#4
 
 ### 3.4 Options
 
+All a `$` line starts belongs to it, and is stopped when it ends, times out or is cancelled; more output is waited for up to 2 seconds after its own process ends. What is to live on is started with `sh(…, detached=true)`. In a script, or under a daemon that cannot make systemd scopes, only the command's process group is stopped, so a process that moved to a group or session of its own lives on.
+
 A `$` line takes no options: it runs with `sh`'s defaults, and is stopped after 10 minutes. A command that needs another `timeout`, or `cwd`, `env`, `capture` or `detached`, is an `sh(…)` or `exec(…)` call with them as named arguments, read with `if Err(e) := … { fail(…) }` to fail the run on a failure as a `$` line does:
 
 <!-- validate: steps -->

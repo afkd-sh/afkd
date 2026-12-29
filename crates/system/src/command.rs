@@ -19,7 +19,7 @@ use afkd_engine::trace::OutSize;
 
 use crate::cgroup::OomKill;
 use crate::prefix::{drain_capturing, emit_text, source_prefix, LinePrefix};
-use crate::subprocess::{self, ChildProcessGroups, SpawnSpec, SpawnStdio};
+use crate::subprocess::{ChildProcessGroups, SpawnSpec, SpawnStdio};
 
 /// How long a timed-out `sh(...)` call's group has between SIGTERM and SIGKILL.
 const SH_KILL_GRACE: Duration = Duration::from_secs(10);
@@ -228,7 +228,8 @@ impl ShellCommandRunner {
     /// `$` line and `sh(...)` share. Output streams line by line into the sink under the
     /// service label and the command's first word, and nothing else is written: the step is
     /// the trace's to tell. With `capture` the drains also keep the bytes; with a `timeout` a
-    /// watchdog stops the group.
+    /// watchdog stops the group. Whatever the command leaves behind is stopped once it has
+    /// ended, its output read for at most [`DRAIN_GRACE`](crate::piped::DRAIN_GRACE) more.
     fn spawn_and_drain(
         &self,
         cmd: &str,
@@ -248,12 +249,12 @@ impl ShellCommandRunner {
             stderr,
         };
         // The chokepoint composes the run's confinement stack and applies its plan.
-        let (mut child, pgid) =
+        let mut child =
             match self
                 .process_groups
-                .spawn_in_group(ctx.run_token.as_str(), &spec, &ctx.sandbox)
+                .spawn_piped(ctx.run_token.as_str(), &spec, &ctx.sandbox)
             {
-                Ok(spawned) => spawned,
+                Ok(child) => child,
                 // Carry the OS error, so a host failure is told from a real `exit 127` of a
                 // missing inner command.
                 Err(e) => {
@@ -264,10 +265,11 @@ impl ShellCommandRunner {
                     return finish(exit, 0, Vec::new(), Vec::new());
                 }
             };
+        let pgid = child.pgid();
         // Drain both pipes concurrently: a child that blocks writing to an unread pipe would
-        // never let the other reach EOF, wedging `wait`.
-        let stdout = child.stdout.take();
-        let stderr = child.stderr.take();
+        // never let the other reach EOF.
+        let stdout = child.take_stdout();
+        let stderr = child.take_stderr();
         // Each streamed line names the command that produced it: `[svc] [rm] …`.
         let source = first_word(cmd);
         let tag = |stream| {
@@ -308,31 +310,33 @@ impl ShellCommandRunner {
             None => (0, Vec::new()),
         });
 
-        // The watchdog also waits on the drains, so a grandchild holding a pipe open is
-        // bounded too; it stops only this call's own group.
+        // The watchdog bounds the command's own process, and stops only this call's group.
         let (done, ended) = mpsc::channel::<()>();
         let timed_out = Arc::new(AtomicBool::new(false));
         let watchdog = timeout.map(|limit| {
             let timed_out = Arc::clone(&timed_out);
+            let process_groups = Arc::clone(&self.process_groups);
             let grace = self.kill_grace;
             std::thread::spawn(move || {
                 if let Err(RecvTimeoutError::Timeout) = ended.recv_timeout(limit) {
                     timed_out.store(true, Ordering::SeqCst);
-                    subprocess::terminate(pgid, grace);
+                    process_groups.terminate_registered(pgid, grace);
                 }
             })
         });
 
-        let status = child.wait();
+        // A limit that passes during the drain is no timeout: the command has ended. A wait
+        // that fails leaves the ending to `end`, whose reap says why.
+        let _ = child.wait_exit();
+        drop(done);
         // Join the drains first, so every line is flushed before the run is done; a
         // panicked drain contributes nothing.
         let (out_lines, stdout) = out_drain.join().unwrap_or_default();
         let (err_lines, stderr) = err_drain.join().unwrap_or_default();
-        drop(done);
         if let Some(watchdog) = watchdog {
             let _ = watchdog.join();
         }
-        let oom = self.process_groups.deregister(pgid);
+        let (status, oom) = self.process_groups.end(child);
 
         let exit = match (timeout, status, oom) {
             (Some(_), _, _) if timed_out.load(Ordering::SeqCst) => Exit::TimedOut,
@@ -468,6 +472,7 @@ impl CommandRunner for ShellCommandRunner {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::cgroup::{fake, Ceiling, JailLeaves, MemoryCeilings};
     use afkd_engine::command::{shell_quote_in, ShellCommand};
     use afkd_engine::context::RunToken;
     use afkd_engine::process::ProcessGroups;
@@ -685,7 +690,6 @@ mod tests {
     /// it, is a plain exit code. The fake scope's `memory.events` is the kernel's word.
     #[test]
     fn an_oom_killed_step_names_its_ceiling() {
-        use crate::cgroup::{fake, Ceiling, MemoryCeilings};
         let dir = TempDir::new().unwrap();
         let (scopes, runs, _steer) = fake::capped(
             dir.path(),
@@ -1313,6 +1317,262 @@ mod tests {
         assert!(
             group_empties(group_of(&dir, "polite")),
             "the whole group is gone"
+        );
+    }
+
+    // ---- what a command leaves behind ----
+
+    /// A runner whose children get fake scopes under `runs`, its own or, for a `jailed`
+    /// command, ones its jail's chokepoint asks the daemon for.
+    struct Scoped {
+        runner: ShellCommandRunner,
+        groups: Arc<ChildProcessGroups>,
+        runs: TempDir,
+    }
+
+    fn scoped(jailed: bool) -> Scoped {
+        let runs = TempDir::new().unwrap();
+        let default = Ceiling {
+            memory: 1 << 30,
+            swap: 0,
+        };
+        let (scopes, ..) = fake::capped(runs.path(), default).unwrap();
+        let daemon = Arc::new(MemoryCeilings::Capped(scopes));
+        let ceilings = if jailed {
+            let leaves = JailLeaves::new(daemon, (None, None));
+            Arc::new(MemoryCeilings::Remote(Arc::new(leaves)))
+        } else {
+            daemon
+        };
+        let groups = ChildProcessGroups::build(None, ceilings);
+        let runner = ShellCommandRunner::new(Arc::clone(&groups), LinePrefix::plain("svc"))
+            .with_sink(RecordingSink::shared() as Arc<dyn LogSink>)
+            .with_kill_grace(Duration::from_millis(300));
+        Scoped {
+            runner,
+            groups,
+            runs,
+        }
+    }
+
+    impl Scoped {
+        /// Asserts nothing of the command is left: no scope, no tracked group, and neither the
+        /// process that left its group nor, where it wrote one, the command's own group.
+        fn assert_nothing_left(&self, work: &TempDir, label: &str) {
+            assert_eq!(
+                std::fs::read_dir(self.runs.path()).unwrap().count(),
+                0,
+                "{label}"
+            );
+            assert_eq!(self.groups.tracked_groups(), 0, "{label}");
+            assert!(group_empties(group_of(work, "escaped")), "{label}");
+            if work.path().join("own").exists() {
+                assert!(group_empties(group_of(work, "own")), "{label}");
+            }
+        }
+    }
+
+    /// Shell that leaves a process in a session of its own, holding both outputs open, its pid
+    /// in `escaped`, and, given the fake scopes' directory, listed in its scope as the kernel
+    /// would list it.
+    fn leaving(runs: Option<&Path>) -> String {
+        let join = runs.map_or_else(String::new, |runs| {
+            format!(
+                "for p in \"{}\"/*/cgroup.procs; do printf \"\\n%s\\n\" $$ >> \"$p\"; done; ",
+                runs.display()
+            )
+        });
+        format!(
+            "setsid sh -c '{join}echo $$ > escaped; exec sleep 30' &\n\
+             while [ ! -s escaped ]; do sleep 0.01; done\n"
+        )
+    }
+
+    /// Whether the process `pid` is gone within two seconds, its zombie reaped.
+    fn process_empties(pid: Pid) -> bool {
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while nix::sys::signal::kill(pid, None).is_ok() {
+            if Instant::now() >= deadline {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        true
+    }
+
+    /// A command that ends and leaves a process in a session of its own returns shortly after,
+    /// in a jail and outside one, and the process is gone. A limit that passes while the
+    /// output drains is no timeout.
+    #[test]
+    fn a_command_returns_soon_after_it_ends_and_nothing_it_left_lives_on() {
+        for jailed in [false, true] {
+            let scoped = scoped(jailed);
+            let work = TempDir::new().unwrap();
+            let cmd = format!("{}echo done", leaving(Some(scoped.runs.path())));
+            let started = Instant::now();
+            let outcome = scoped.runner.run_shell(
+                &ShellRequest {
+                    timeout: Some(Duration::from_secs(1)),
+                    ..sh(&cmd)
+                },
+                &ctx_in(&work),
+            );
+            let took = started.elapsed();
+            assert_eq!(outcome.end, ShellEnd::Exited(0), "jailed: {jailed}");
+            assert_eq!(outcome.stdout, "done\n", "jailed: {jailed}");
+            assert!(took < Duration::from_secs(15), "{took:?}");
+            scoped.assert_nothing_left(&work, &format!("jailed: {jailed}"));
+        }
+    }
+
+    #[test]
+    fn a_command_past_its_limit_returns_and_nothing_it_started_is_left() {
+        for jailed in [false, true] {
+            let scoped = scoped(jailed);
+            let work = TempDir::new().unwrap();
+            let cmd = format!(
+                "echo $$ > own\n{}sleep 30",
+                leaving(Some(scoped.runs.path()))
+            );
+            let limit = Duration::from_millis(500);
+            let started = Instant::now();
+            let outcome = scoped.runner.run_shell(
+                &ShellRequest {
+                    timeout: Some(limit),
+                    ..sh(&cmd)
+                },
+                &ctx_in(&work),
+            );
+            let took = started.elapsed();
+            assert_eq!(outcome.end, ShellEnd::TimedOut, "jailed: {jailed}");
+            assert!(took >= limit, "{took:?}");
+            assert!(took < Duration::from_secs(15), "{took:?}");
+            scoped.assert_nothing_left(&work, &format!("jailed: {jailed}"));
+        }
+    }
+
+    /// A cancelled `parallel` branch's command ([`ProcessGroups::terminate_group`]).
+    #[test]
+    fn a_cancelled_branchs_command_returns_and_nothing_it_started_is_left() {
+        for jailed in [false, true] {
+            let scoped = scoped(jailed);
+            let work = TempDir::new().unwrap();
+            let cmd = format!(
+                "echo $$ > own\n{}: > up; sleep 30",
+                leaving(Some(scoped.runs.path()))
+            );
+            let ctx = RunContext::new(
+                work.path(),
+                work.path().join("scratch"),
+                RunToken::new("run-c+1"),
+            );
+            let started = Instant::now();
+            let end = std::thread::scope(|threads| {
+                let call = threads.spawn(|| scoped.runner.run_shell(&sh(&cmd), &ctx).end);
+                while !work.path().join("up").exists() {
+                    assert!(started.elapsed() < Duration::from_secs(10), "never up");
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                scoped
+                    .groups
+                    .terminate_group("run-c", Duration::from_secs(5));
+                call.join().unwrap()
+            });
+            assert_eq!(
+                end,
+                ShellEnd::Signalled(Signal::SIGTERM as i32),
+                "jailed: {jailed}"
+            );
+            assert!(
+                started.elapsed() < Duration::from_secs(15),
+                "{:?}",
+                started.elapsed()
+            );
+            scoped.assert_nothing_left(&work, &format!("jailed: {jailed}"));
+        }
+    }
+
+    /// Without scopes the group is stopped and the call returns on time, while a process that
+    /// left the group lives on.
+    #[test]
+    fn without_scopes_the_group_is_stopped_and_the_call_still_returns() {
+        let work = TempDir::new().unwrap();
+        let (runner, _) = recording_runner();
+        let cmd = format!("sleep 30 & echo $! > same\n{}echo done", leaving(None));
+        let started = Instant::now();
+        let outcome = runner.run_shell(&sh(&cmd), &ctx_in(&work));
+        let took = started.elapsed();
+        let escaped = group_of(&work, "escaped");
+        let survived = !group_gone(escaped.as_raw());
+        let _ = killpg(escaped, Signal::SIGKILL);
+        assert!(survived, "it left the group, which is all that is stopped");
+        assert_eq!(outcome.end, ShellEnd::Exited(0));
+        assert_eq!(outcome.stdout, "done\n");
+        assert!(took < Duration::from_secs(15), "{took:?}");
+        assert!(process_empties(group_of(&work, "same")));
+    }
+
+    #[test]
+    fn all_the_output_of_a_command_is_kept_though_a_process_holds_it_open() {
+        let scoped = scoped(false);
+        let work = TempDir::new().unwrap();
+        let cmd = format!(
+            "{}i=0; while [ $i -lt 5000 ]; do echo \"línea $i ✓\"; echo \"erreur $i\" >&2; \
+             i=$((i+1)); done; printf 'último ✓'; printf 'fin ✗' >&2",
+            leaving(Some(scoped.runs.path()))
+        );
+        let outcome = scoped.runner.run_shell(&sh(&cmd), &ctx_in(&work));
+        assert_eq!(outcome.end, ShellEnd::Exited(0));
+        let lines = |line: &dyn Fn(u32) -> String| (0..5000).map(line).collect::<String>();
+        assert_eq!(
+            outcome.stdout,
+            lines(&|i| format!("línea {i} ✓\n")) + "último ✓"
+        );
+        assert_eq!(
+            outcome.stderr,
+            lines(&|i| format!("erreur {i}\n")) + "fin ✗"
+        );
+        assert_eq!(outcome.out, OutSize::Lines(10_002));
+    }
+
+    #[test]
+    fn a_detached_process_lives_on_past_the_commands_that_follow() {
+        let scoped = scoped(false);
+        let work = TempDir::new().unwrap();
+        let outcome = scoped
+            .runner
+            .run_shell(&detached("echo $$ > server; exec sleep 30"), &ctx_in(&work));
+        assert_eq!(outcome.end, ShellEnd::Launched);
+        let server = Pid::from_raw(wait_for_pgid(&work.path().join("server")));
+        let after = scoped.runner.run("exit 0", None, &ctx_in(&work));
+        let alive = !group_gone(server.as_raw());
+        let _ = killpg(server, Signal::SIGKILL);
+        let _ = waitpid(server, None);
+        assert!(after.status.succeeded());
+        assert!(alive, "the detached process lives on");
+    }
+
+    /// A process of the command's group that takes longer than
+    /// [`DRAIN_GRACE`](crate::piped::DRAIN_GRACE) to clean up on SIGTERM still has the whole
+    /// of the kill grace.
+    #[test]
+    fn a_grandchild_cleaning_up_on_sigterm_gets_its_grace() {
+        let work = TempDir::new().unwrap();
+        let (runner, _) = recording_runner();
+        let cmd = "sh -c 'trap \"sleep 3; echo clean > cleaned; exit\" TERM; : > ready; \
+                   sleep 30 & wait' &\n\
+                   while [ ! -f ready ]; do sleep 0.01; done; sleep 30";
+        let outcome = runner.run_shell(
+            &ShellRequest {
+                timeout: Some(Duration::from_millis(500)),
+                ..sh(cmd)
+            },
+            &ctx_in(&work),
+        );
+        assert_eq!(outcome.end, ShellEnd::TimedOut);
+        assert_eq!(
+            std::fs::read_to_string(work.path().join("cleaned")).unwrap(),
+            "clean\n"
         );
     }
 

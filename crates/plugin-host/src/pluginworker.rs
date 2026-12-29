@@ -20,7 +20,6 @@
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Write};
 use std::path::PathBuf;
-use std::sync::mpsc;
 use std::sync::Arc;
 use std::thread;
 
@@ -273,9 +272,9 @@ impl Worker for PluginWorker {
 
         // The task's stack unchanged, so the plugin cannot opt out of its confinement, and
         // the group under `run_token` is what the engine's deadline reaches.
-        let (mut child, pgid) = self
+        let mut child = self
             .process_groups
-            .spawn_in_group(&task.run_token, &spec, &task.sandbox)
+            .spawn_piped(&task.run_token, &spec, &task.sandbox)
             .map_err(|err| {
                 self.fault(format!(
                     "its executable {} could not be run: {err}",
@@ -285,9 +284,9 @@ impl Worker for PluginWorker {
 
         // The drains start before the request is written: a prompt can exceed a pipe buffer,
         // and a child blocked writing an unread pipe never reaches EOF.
-        let stdout = child.stdout.take();
-        let stderr = child.stderr.take();
-        let stdin = child.stdin.take();
+        let stdout = child.take_stdout();
+        let stderr = child.take_stderr();
+        let stdin = child.take_stdin();
         // Teed under `[<agent>:err]`; `None` headless still drains.
         let err_capture = task.log_capture.as_ref().map(|capture| {
             (
@@ -295,8 +294,7 @@ impl Worker for PluginWorker {
                 source_prefix(&capture.prefix, &task.agent_name, LogStream::Stderr),
             )
         });
-        let (tx, rx) = mpsc::channel();
-        let reaper = thread::spawn(move || {
+        let drains = thread::spawn(move || {
             let stderr_drain = thread::spawn(move || {
                 if let Some(err) = stderr {
                     drain_capturing(
@@ -312,14 +310,14 @@ impl Worker for PluginWorker {
             });
             let reply = stdout.and_then(|out| read_reply(BufReader::new(out)));
             let _ = stderr_drain.join();
-            let status = child.wait().ok();
-            let _ = tx.send((reply, status));
+            reply
         });
 
-        // The request, then the close a reading-to-EOF plugin depends on. A write error is not
-        // raised: an early exit gives `EPIPE`, and the envelope, or its absence, is the
-        // verdict.
-        if let Some(mut stdin) = stdin {
+        // The request, then the close a reading-to-EOF plugin depends on, on a thread of its
+        // own, so that a child that ends without reading it does not hold the call. A write
+        // error is not raised: an early exit gives `EPIPE`, and the envelope, or its absence,
+        // is the verdict.
+        let feeder = stdin.map(|mut stdin| {
             // The control wire's own `to_line`: compact JSON, so a multi-line prompt is one
             // line.
             let empty = serde_json::Value::Object(serde_json::Map::new());
@@ -345,23 +343,30 @@ impl Worker for PluginWorker {
                     .unwrap_or(&empty),
                 state_dir: state_dir.to_string_lossy().into_owned(),
             });
-            let _ = stdin.write_all(request.as_bytes());
-            let _ = stdin.write_all(b"\n");
-            let _ = stdin.flush();
-        }
+            thread::spawn(move || {
+                let _ = stdin.write_all(request.as_bytes());
+                let _ = stdin.write_all(b"\n");
+                let _ = stdin.flush();
+            })
+        });
 
         // The engine bounds this against the deadline and, on expiry, ends our group, which
-        // makes the reaper return.
-        let (reply, status) = rx.recv().unwrap_or((None, None));
-        let _ = reaper.join();
-        let oom = self.process_groups.deregister(pgid);
+        // ends the child, and the drains soon after it.
+        let _ = child.wait_exit();
+        let reply = drains.join().unwrap_or_default();
+        let (status, oom) = self.process_groups.end(child);
+        // The feeder's writes fail once the child has ended, even while a process that `end`
+        // could not stop holds the pipe, so this does not wait on one.
+        if let Some(feeder) = feeder {
+            let _ = feeder.join();
+        }
 
         let Some(reply) = reply else {
             // No code means a signal: the engine's deadline kill, among others. Its cgroup's
             // word wins, since a confiner turns the kernel's kill into an exit code.
             let ended = match oom {
                 Some(oom) => oom.sentence(),
-                None => status.map_or_else(|| "it could not be reaped".to_owned(), exit_sentence),
+                None => status.map_or_else(|_| "it could not be reaped".to_owned(), exit_sentence),
             };
             return Err(self.fault(format!("{ended} without writing an outcome envelope")));
         };
@@ -603,7 +608,7 @@ struct OutcomeEnvelope {
 mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
-    use std::sync::{Mutex, PoisonError};
+    use std::sync::{mpsc, Mutex, PoisonError};
     use std::time::{Duration, Instant};
 
     use afkd_engine::context::RunToken;
@@ -720,6 +725,67 @@ role = "worker"
     /// A `#!/bin/sh` plugin that answers `line` on stdout, ignoring its request.
     fn answering(line: &str) -> String {
         format!("#!/bin/sh\nprintf '%s\\n' '{line}'\n")
+    }
+
+    /// A plugin that leaves a process in a session of its own, holding its output open, does
+    /// not hold the run.
+    #[test]
+    fn a_process_a_plugin_leaves_does_not_hold_the_run() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let left = tmp.path().join("left");
+        let decl = plugin_dir(
+            tmp.path(),
+            &format!(
+                "#!/bin/sh\nhead -n 1 >/dev/null\n\
+                 setsid sh -c 'echo $$ > \"{left}\"; exec sleep 60' &\n\
+                 while [ ! -s \"{left}\" ]; do sleep 0.01; done\n\
+                 printf '%s\\n' '{{\"outcome\":\"finished\",\"proto\":2}}'\n",
+                left = left.display()
+            ),
+        );
+        let started = Instant::now();
+        let outcome = worker(&decl).run(&adversarial_task(tmp.path()));
+        let took = started.elapsed();
+        let pid = std::fs::read_to_string(&left).expect("the plugin left a process");
+        // SAFETY: `kill` takes a pid and a signal, no pointer.
+        unsafe { libc::kill(pid.trim().parse().expect("a pid"), libc::SIGKILL) };
+        assert_eq!(outcome.expect("the plugin answers"), RunOutcome::finished());
+        assert!(took < Duration::from_secs(30), "{took:?}");
+    }
+
+    /// Without scopes, a process a plugin leaves holding its stdin lives on, and a request
+    /// larger than the pipe, never read, does not hold the run.
+    #[test]
+    fn a_request_nothing_reads_does_not_hold_the_run_without_scopes() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let left = tmp.path().join("left");
+        // Through fd 3, since `sh` gives a `&` job `/dev/null` for stdin.
+        let decl = plugin_dir(
+            tmp.path(),
+            &format!(
+                "#!/bin/sh\nexec 3<&0\n\
+                 setsid sh -c 'echo $$ > \"{left}\"; exec sleep 60 >/dev/null 2>&1' <&3 3<&- &\n\
+                 while [ ! -s \"{left}\" ]; do sleep 0.01; done\n\
+                 printf '%s\\n' '{{\"outcome\":\"finished\",\"proto\":2}}'\n",
+                left = left.display()
+            ),
+        );
+        let task = WorkerTask {
+            prompt: "プロンプト ✓\n".repeat(20_000),
+            ..adversarial_task(tmp.path())
+        };
+        let started = Instant::now();
+        let outcome = worker(&decl).run(&task);
+        let took = started.elapsed();
+        let pid = std::fs::read_to_string(&left).expect("the plugin left a process");
+        let pid: libc::pid_t = pid.trim().parse().expect("a pid");
+        let held = std::fs::read_link(format!("/proc/{pid}/fd/0"));
+        // SAFETY: `kill` takes a pid and a signal, no pointer.
+        unsafe { libc::kill(pid, libc::SIGKILL) };
+        assert_eq!(outcome.expect("the plugin answers"), RunOutcome::finished());
+        assert!(took < Duration::from_secs(30), "{took:?}");
+        let held = held.expect("the process lived on").display().to_string();
+        assert!(held.starts_with("pipe:"), "it held no pipe: {held}");
     }
 
     #[test]

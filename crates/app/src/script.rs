@@ -87,6 +87,11 @@ pub struct ScriptOutput {
 /// does: the running step's groups are signalled and its `with` scopes tear down. Its daemon
 /// calls go out through `dialer`.
 ///
+/// A script's groups have no systemd scopes, on purpose: a scope would put every command
+/// under the default memory ceiling, cost several `busctl` calls and a holder process per
+/// `$` line, and tie a `detached=true` process to the terminal's unit. So a command's end
+/// stops its process group only, and a process that left the group lives on.
+///
 /// # Errors
 ///
 /// `Err` is a wiring fault found before the run began, which leaves nothing behind.
