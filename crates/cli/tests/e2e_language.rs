@@ -3,10 +3,12 @@
 //!
 //! The tree is two packages, and no file has a `package` line: each directory names its
 //! package. `main`'s entry file, `daemon.afk` (a `#!` line and `//` comments above its import:
-//! a `#!` line still opens a file), imports `tools`, whose interval service `tools.beat` calls
-//! a proc with a unicode, spaced and quoted argument, reads the `run` its slot is passed,
-//! branches on an `sh` result both ways across two runs, and runs a command under a `with
-//! env.vars` overlay.
+//! a `#!` line still opens a file), imports `tools`, whose interval
+//! service `tools.beat` calls a proc with a unicode, spaced and quoted argument, reads the
+//! `run` its slot is passed, branches on an `sh` result both ways across two runs, and runs a
+//! command under a `with env.vars` overlay. The daemon's own records and each run's `run.log`
+//! and `trace.jsonl` are what is asserted; beside it, a package imported under `as` keeps its
+//! own identity on disk, and a reload holds the nesting and memory bounds in a live daemon.
 
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};

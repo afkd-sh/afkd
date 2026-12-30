@@ -310,7 +310,7 @@ name = "fetch_attachment"
 
 /// The manifest the plugin guide's `@afkd/telegram` service is checked against: a verbatim
 /// copy of the `@afkd/telegram` 0.17.0 manifest, the `telegram` release of
-/// `afkd-sh/afkd-plugins` at commit 182957b, comments included. CI does not check that
+/// `afkd-sh/afkd-plugins` at commit 7e32610, comments included. CI does not check that
 /// repository out, so a new release is re-copied whole from its `afkd-plugin.toml` at the
 /// release's commit, never retyped.
 const TELEGRAM_MANIFEST: &str = include_str!("telegram.toml");

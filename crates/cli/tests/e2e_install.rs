@@ -533,7 +533,10 @@ fn the_refusal_lifts_once_the_config_stops_naming_the_kind() {
 
 #[test]
 fn a_bare_update_skips_a_held_plugin_and_advances_the_rest() {
-    // The held one is skipped and named, the other two still advance, and the sweep is 1.
+    // Where the sweep meets the manual, and the reason the sweep's behaviour is
+    // decided rather than inherited: three plugins, one of them held by the live config and
+    // broken by its new version. The held one is skipped and named, the other two still
+    // advance, and the sweep is 1.
     let dir = dir_with_config(NEUTRAL_CONFIG);
     let sources: Vec<(String, PathBuf)> = ["linear", "notify", "pager"]
         .iter()

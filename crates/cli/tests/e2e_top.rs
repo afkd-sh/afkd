@@ -2778,6 +2778,9 @@ wedged :: service(manual) {
     detach_and_drain(second, daemon);
 }
 
+/// An `s` on a stopped service must read `Starting` for as
+/// long as its `on_start` runs — on the client that pressed it, on a client that attaches
+/// afterwards, and in `afk status` — and `x` must be live on that card.
 ///
 /// `rearm` emits `service_paused(false)` *before* it spawns the thread, so a fold that
 /// mapped `paused == false` to `armed`/`idle` would report a service eight seconds into a

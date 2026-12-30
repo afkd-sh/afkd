@@ -179,7 +179,7 @@ develop :: service(kanban) {
   board        KANBAN_BOARD
   api_key      KANBAN_API_KEY
   token        KANBAN_TOKEN
-  pick_from    "Up for Grabs"
+  pick_from    "Ready"
   min_age      1m
   max_attempts 2
   every        1m~3m

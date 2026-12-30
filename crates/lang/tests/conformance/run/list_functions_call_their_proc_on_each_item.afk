@@ -10,6 +10,7 @@ import "afkd"; import "svc:manual"; import "std:fn"; import "std:int"; import "s
 
 Card :: struct { title: str, age: int, rank: float }
 
+/// The card's title, said as it is read.
 ///
 /// Parameters:
 ///   c : The card.

@@ -10,7 +10,9 @@
 //! path-precision must resolve): one at the swept path `<tmp>/target/debug/afkd`, one
 //! control at `<tmp>/other/afkd`. A copied `sleep` would not do: where `sleep` is a
 //! multicall binary that picks its program by its own name (Rust coreutils), it dies
-//! at once under any other.
+//! at once under any other. The sweep must take the first and leave the second —
+//! proving it keys off the real `/proc/<pid>/exe` path, never the bare name a
+//! production daemon or `afk top` session also carries.
 //!
 //! The group-kill leg (the `setsid` + pgid watchdog in `bcx`, 600s) is validated by
 //! construction and a green `bcx`, not a ten-minute test — the standard treatment

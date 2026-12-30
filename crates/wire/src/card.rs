@@ -158,6 +158,7 @@ pub enum CardLine<'a> {
     More {
         /// The file, as the lines above spell it.
         file: &'a str,
+        /// How many of its errors the card leaves out.
         more: usize,
     },
 }

@@ -1,11 +1,14 @@
 //! End-to-end tests of the **headless** run path (a bare `afkd`, no `-i`): the
 //! server/daemon surface, beside the interactive dashboard.
 //!
-//! Most configs use the sentinel-guard idiom documented in `common`, so assertions are invariant
-//! to how many times a trigger runs before the signal lands. The reload test additionally uses a
-//! **versioned** service ([`versioned_service`]), whose ever-growing file makes a service's
-//! *liveness* observable — what turns "the `autostart false` add never ran" from a sleep into a
-//! barrier ([`wait_for_further_runs`]).
+//! These drive the real binary with no PTY and steer it with process signals —
+//! SIGINT/SIGTERM for a graceful drain, SIGHUP for a live config reload (ADR-0028's
+//! cold reload, signal-driven), and `afkd.quit()` for a self-quit drain (ADR-0049;
+//! `afkd.reload()` is its reload twin). Most configs use the sentinel-guard idiom documented in
+//! `common`, so assertions are invariant to how many times a trigger runs before the signal lands.
+//! The reload test additionally uses a **versioned** service ([`versioned_service`]), whose
+//! ever-growing file makes a service's *liveness* observable — what turns "the `autostart
+//! false` add never ran" from a sleep into a barrier ([`wait_for_further_runs`]).
 
 use std::fmt::Write as _;
 use std::os::unix::fs::PermissionsExt;

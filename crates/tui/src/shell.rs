@@ -11795,7 +11795,7 @@ mod tests {
         m
     }
 
-    /// The queue fixture whose `ops.io` lane is **paused** — `capacity 0` (65c087f6), a
+    /// The queue fixture whose `ops.io` lane is **paused** — `capacity 0` (f50cac28), a
     /// capacity the lane really holds, so the number reads `0` and only the bar goes. No fixture
     /// on the board carries one otherwise, and it is the bar-less shape.
     fn paused_lane_board(w: u16) -> DashboardModel {

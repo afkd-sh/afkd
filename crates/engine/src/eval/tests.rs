@@ -12258,6 +12258,7 @@ fn a_withable_outside_its_triggers_service_goes_to_the_per_call_seam() {
     assert_eq!(h.commands.seen(), ["echo in", "echo after"]);
 }
 
+/// [`Harness::carded`] with a recording trace sink, and the sink.
 fn traced_carded(h: &Harness, plugin: &Arc<RecordingActions>) -> (RunContext, Arc<RecordingTrace>) {
     let trace = Arc::new(RecordingTrace::default());
     let ctx = h.carded(plugin).with_trace(TraceHandle::new(

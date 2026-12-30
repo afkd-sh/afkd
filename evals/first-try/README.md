@@ -86,7 +86,7 @@ the job the agent wrote, `agent.log` and `validate.log`.
 The report goes to stdout and to `report.md`. Its first line is the score, as in this made-up one:
 
 ```text
-first-try: 17/21 passed, 1 not measured — afkd 406dc0de, agent claude (model claude-opus-5-5), 2026-11-01 18:00 UTC
+first-try: 17/21 passed, 1 not measured — afkd d5ec38d4, agent claude (model claude-opus-5-5), 2026-11-01 18:00 UTC
 ```
 
 - A job **passes** when `afk validate job/daemon.afk` exits 0. Warnings do not count against

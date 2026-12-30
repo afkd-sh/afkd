@@ -256,6 +256,7 @@ fn an_items_conversation_resumes_from_its_next_runs_worktree() {
             "--session-id",
             // k2: one launch, which resumes.
             "--resume",
+            // k3: another card, so a miss and a mint.
             "--resume",
             "miss",
             "--session-id",
@@ -283,6 +284,7 @@ fn an_items_conversation_resumes_from_its_next_runs_worktree() {
         "and left k1's: {logged:#?}"
     );
 
+    // k3, another card, has no conversation, so it starts cold under an id of its own.
     let fresh = &k3[2].2;
     assert_ne!(fresh, minted, "{logged:#?}");
     assert_eq!(&k3[0].2, fresh, "{logged:#?}");

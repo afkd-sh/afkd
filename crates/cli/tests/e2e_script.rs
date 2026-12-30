@@ -3211,9 +3211,10 @@ fn date_at(tz: &str, seconds: i64, format: &str) -> String {
 
 #[test]
 fn time_formats_parses_and_adds_in_the_zone_the_daemon_runs_in() {
-    // Its day is 25 hours long, so a day added to its midnight is 23:00, and its 02:30 comes
-    // twice, the first read back. `date` in the same zone is the oracle for what is written;
-    // a date no calendar has is the parse's error, quoted as it was given.
+    // "Now" is pinned to 02:30 on 2026-10-25, the night central Europe falls back an hour,
+    // a Sunday. Its day is 25 hours long, so a day added to its midnight is 23:00, and its
+    // 02:30 comes twice, the first read back. `date` in the same zone is the oracle for what
+    // is written; a date no calendar has is the parse's error, quoted as it was given.
     let place = Place::new();
     let script = place.write(
         "stamp.afk",

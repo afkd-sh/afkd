@@ -1,0 +1,190 @@
+#!/usr/bin/env bash
+set -eu
+# The full local gate, from a cold tree. Matches .github/workflows/ci.yml step for step (same
+# --locked/--workspace flags), then adds a clean release build on top, except that its test
+# step leaves the adversarial cases to tools/timing-tests: they fail past half a CPU bound,
+# CPU time grows with the host's load, and the jail this runs in cannot see that load. CI's
+# test step still runs them. Stops at the first failing step. It starts by
+# refusing a rustc or clippy other than the release rust-toolchain.toml pins, in the cold and
+# `--warm` forms.
+# The cold form builds in a fresh target of its own: a new directory under ${TMPDIR:-/tmp},
+# which is memory where that is a tmpfs, or under the usual target dir's bcx-cold/
+# when that filesystem has less than 6 GB free. It removes the directory when it ends, green,
+# red or killed, and leaves target/, and anything target/ links to, as they were.
+# `--warm` builds in the usual target dir, and that is the only difference: it is what
+# `tools/gate` runs, on a target/ the builder has just built. The cold form is CI's
+# mirror and the commit phase's final pre-flight.
+case "$#:${1-}" in
+  0:) warm=0 ;;
+  1:--warm) warm=1 ;;
+  *) echo "usage: tools/bcx [--warm]" >&2; exit 2 ;;
+esac
+here="$(dirname "$0")"
+step() { echo; echo "==> $*"; "$@"; }
+# The test step's group and its watchdog while the step runs, so a trap can stop them.
+test_pgid="" watchdog=""
+# The cold target, and the bcx-cold/ it sits in when it is not in memory.
+cold="" cold_parent=""
+
+# After a test step, sweep the daemons left under the target this run built in.
+sweep() {
+  if [ -n "$cold" ]; then
+    "$here/sweep-test-daemons" "$here/.." "$cold"
+  else
+    "$here/sweep-test-daemons"
+  fi
+}
+
+# Stop a test step still running, then remove the cold target. Never calls `exit`, so bcx
+# ends with the status it had: a red step's, or 143 for a TERM.
+cleanup() {
+  if [ -n "$test_pgid" ]; then
+    if [ -n "$watchdog" ]; then
+      kill "$watchdog" 2>/dev/null || true
+    fi
+    kill -KILL -"$test_pgid" 2>/dev/null || true
+    wait "$test_pgid" 2>/dev/null || true
+    sweep
+  fi
+  if [ -n "$cold" ]; then
+    rm -rf -- "$cold"
+  fi
+  if [ -n "$cold_parent" ]; then
+    # Fails while another cold run still builds in it, and that run removes it.
+    rmdir -- "$cold_parent" 2>/dev/null || true
+  fi
+}
+
+# Refuse a rustc or clippy other than the release rust-toolchain.toml pins, so the gate and
+# CI run one clippy against clippy.toml: a newer clippy can name a module item kind
+# clippy.toml does not list, and an older one refuses the config that lists it. The release
+# is the one `channel = "X.Y.Z"` line of rust-toolchain.toml. rustc must be that release, and
+# clippy must be `clippy 0.1.<minor>`, bare or stamped `(<hash> <date>)`, a stamp naming
+# rustc's own commit.
+check_toolchain() {
+  local file="$here/../rust-toolchain.toml" line pin='' pins=0 minor re
+  local vv release commit_hash commit_date clippy stamp_hash stamp_date
+  [ -r "$file" ] || {
+    echo "bcx: cannot read $file for the toolchain pin, its \`channel\`" >&2
+    exit 1
+  }
+  while IFS= read -r line; do
+    if [[ $line =~ ^[[:space:]]*channel[[:space:]]*=[[:space:]]*([^[:space:]#]*) ]]; then
+      pin=${BASH_REMATCH[1]//[\"\']/}
+      pins=$((pins + 1))
+    fi
+  done < "$file"
+  if [ "$pins" != 1 ] || ! [[ $pin =~ ^[0-9]+\.([0-9]+)\.[0-9]+$ ]]; then
+    echo "bcx: $file must hold one \`channel\` line with an exact X.Y.Z release, the one" \
+      "clippy.toml is written for; found $pins, the last \`${pin:-none}\`" >&2
+    exit 1
+  fi
+  minor=${BASH_REMATCH[1]}
+  local fix="install $pin, or move the pin in rust-toolchain.toml"
+  if ! vv=$(rustc -vV 2>&1); then
+    echo "bcx: \`rustc -vV\` failed, printing \`$vv\`; the pin is $pin: $fix" >&2
+    exit 1
+  fi
+  release=$(printf '%s\n' "$vv" | sed -n 's/^release: //p')
+  commit_hash=$(printf '%s\n' "$vv" | sed -n 's/^commit-hash: //p')
+  commit_date=$(printf '%s\n' "$vv" | sed -n 's/^commit-date: //p')
+  if [ "$release" != "$pin" ]; then
+    echo "bcx: \`rustc -vV\` printed release \`$release\`, not the pin $pin: $fix" >&2
+    exit 1
+  fi
+  if ! clippy=$(cargo clippy --version 2>&1); then
+    echo "bcx: \`cargo clippy --version\` failed, printing \`$clippy\`; the pin is $pin: $fix" >&2
+    exit 1
+  fi
+  re="^clippy 0\.1\.${minor}( \(([0-9a-f]+) ([0-9]{4}-[0-9]{2}-[0-9]{2})\))?\$"
+  if ! [[ $clippy =~ $re ]]; then
+    echo "bcx: \`cargo clippy --version\` printed \`$clippy\`, not clippy 0.1.$minor of the" \
+      "pin $pin: $fix" >&2
+    exit 1
+  fi
+  # A stamp names the commit clippy was built from, which is rustc's own: its date is rustc's
+  # `commit-date` and its short hash starts rustc's `commit-hash`.
+  stamp_hash=${BASH_REMATCH[2]-} stamp_date=${BASH_REMATCH[3]-}
+  if [ -n "$stamp_hash" ] &&
+    { [ "$stamp_date" != "$commit_date" ] || [[ $commit_hash != "$stamp_hash"* ]]; }; then
+    echo "bcx: \`cargo clippy --version\` printed \`$clippy\`, not a build of the pin $pin's" \
+      "rustc (commit $commit_hash $commit_date): $fix" >&2
+    exit 1
+  fi
+}
+check_toolchain
+
+if [ "$warm" = 0 ]; then
+  # A signal exits through the EXIT trap too, with the shell's status for it.
+  trap cleanup EXIT
+  trap 'exit 129' HUP
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  tmp=${TMPDIR:-/tmp}
+  # 6 GB is decimal, and `df -Pk` counts KiB. A df that reads nothing counts as no room.
+  free_kb=$(df -Pk -- "$tmp" | awk 'NR == 2 { print $4 }')
+  need_kb=$((6 * 1000 * 1000 * 1000 / 1024))
+  if [ "${free_kb:-0}" -ge "$need_kb" ]; then
+    cold=$(mktemp -d "$tmp/bcx-cold.XXXXXX")
+  else
+    cold_parent=${CARGO_TARGET_DIR:-$here/../target}/bcx-cold
+    mkdir -p -- "$cold_parent"
+    cold=$(mktemp -d "$cold_parent/XXXXXX")
+  fi
+  # Absolute, so every step reads the same dir whatever its working directory.
+  cold=$(cd "$cold" && pwd -P)
+  if [ -n "$cold_parent" ]; then
+    free_gb=$(awk -v kb="$free_kb" 'BEGIN { printf "%.1f", kb * 1024 / 1e9 }')
+    echo "bcx: $free_gb GB free under $tmp, less than the 6 GB a cold build takes;" \
+      "building in $cold instead" >&2
+  fi
+  export CARGO_TARGET_DIR=$cold
+  echo "bcx: cold target $cold"
+fi
+step cargo fmt --all --check
+step cargo clippy --workspace --all-targets --locked -- -D warnings
+# Every intra-doc link resolves and is written once: rustdoc's warnings, as clippy's, red the
+# gate. `--document-private-items`, since afkd's docs are read for every item, not the public
+# ones alone.
+step env RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --document-private-items --locked
+step cargo build --workspace --locked
+
+# The test step runs in its OWN session so an expiry can group-kill the whole tree —
+# cargo, the test binaries, AND any daemon they spawned — not just cargo. A watchdog
+# that signals only its direct child leaves those test daemons orphaned in the
+# afkd.service cgroup, where they stall the next restart (ADR-0058). After the step —
+# pass, fail, or timeout — sweep any surviving `target/*/afkd`, then return the test
+# step's status, so a failing test stops bcx at that step as `set -e` stops it at any
+# other.
+run_tests() {
+  echo
+  echo "==> cargo test --workspace --locked -- --skip adversarial:: (own session; group-killed)"
+  # Job control is off in a script, so this background `setsid` execs cargo directly
+  # (no fork): $! is cargo's pid, which is also its new session/group id (pgid).
+  setsid cargo test --workspace --locked -- --skip adversarial:: &
+  test_pgid=$!
+  # Watchdog: on expiry, TERM the whole group, then KILL after a grace — what
+  # `timeout --kill-after=30s 600s` does to one child, done to the process group.
+  ( sleep 600; kill -TERM -"$test_pgid"; sleep 30; kill -KILL -"$test_pgid" ) >/dev/null 2>&1 &
+  watchdog=$!
+  local rc=0
+  wait "$test_pgid" || rc=$?
+  # The run finished (or was group-killed); cancel the watchdog either way.
+  kill "$watchdog" >/dev/null 2>&1 || true
+  wait "$watchdog" 2>/dev/null || true
+  # Nothing is left for a trap to stop, and the pgid may be reused from here on.
+  test_pgid="" watchdog=""
+  # Always sweep leftover test daemons, whatever the outcome — the leak backstop.
+  sweep
+  return "$rc"
+}
+run_tests
+
+step cargo build --workspace --locked --release
+
+echo
+if [ "$warm" = 1 ]; then
+  echo "bcx: all green (warm: fmt + clippy + doc + build + test + release)"
+else
+  echo "bcx: all green (fmt + clippy + doc + build + test + release)"
+fi

@@ -2258,6 +2258,7 @@ mod tests {
         assert_eq!(gpu.capacity(), 2);
         assert!(registry.existing("媒体-gpu").is_none());
         assert!(registry.existing("ops.媒体-gp").is_none());
+        // `afkd.reset_capacity` restores from this list, so it is the live config.
         let declared_now = |registry: &QueueRegistry| -> Vec<(String, usize)> {
             registry
                 .declared()

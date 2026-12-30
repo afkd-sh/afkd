@@ -798,6 +798,7 @@ mod tests {
         }
     }
 
+    /// Central Europe's fall-back of 2026-10-25, a Sunday: CEST to CET at 01:00 UTC.
     fn fall_back() -> ZoneShift {
         ZoneShift {
             at: crate::schedule::days_from_civil(2026, 10, 25) * 86_400 + 3600,
@@ -806,6 +807,7 @@ mod tests {
         }
     }
 
+    /// Central Europe's spring-forward of 2027-03-28, a Sunday: CET to CEST at 01:00 UTC.
     fn spring_forward() -> ZoneShift {
         ZoneShift {
             at: crate::schedule::days_from_civil(2027, 3, 28) * 86_400 + 3600,

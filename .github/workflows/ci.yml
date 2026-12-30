@@ -1,0 +1,55 @@
+name: CI
+
+# A push to master and a pull request each start one run. A push to any other branch starts
+# none, since its pull request's own run already checks the commit.
+on:
+  push:
+    branches: [master]
+  pull_request:
+
+# Least privilege: CI only reads the checkout, never writes to the repo.
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  ci:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      # With no argument, rustup 1.28 or later installs the toolchain `rust-toolchain.toml`
+      # names, with its components, so the release is written in that file alone.
+      - name: Toolchain
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - name: Format
+        run: cargo fmt --all --check
+      # `--locked` everywhere: Cargo.lock is committed, so CI must fail on drift
+      # rather than silently regenerate it.
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      # Every intra-doc link resolves and is written once, over private items too.
+      - name: Docs
+        env:
+          RUSTDOCFLAGS: "-D warnings"
+        run: cargo doc --workspace --no-deps --document-private-items --locked
+      - name: Build
+        run: cargo build --workspace --locked
+      # The install script's tests run it in busybox's `sh`, which the runner image lacks.
+      - name: Busybox
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y busybox-static
+      # The timeout wrapper turns a hung test into a red step (exit 124) within a
+      # bounded wall-clock instead of wedging the whole job until the runner
+      # times out with no signal. Only the test step needs it — hangs are a
+      # test-time property, not a build/clippy/fmt one.
+      # The runner is the only host where the memory-ceiling tests run, so a skip there
+      # must be red: with this set a green Test step proves they ran.
+      - name: Test
+        env:
+          AFKD_LIVE_MEMORY: require
+        run: timeout --kill-after=30s 600s cargo test --workspace --locked

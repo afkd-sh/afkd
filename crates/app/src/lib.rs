@@ -264,7 +264,8 @@ pub(crate) fn setting_stamp(
 
 /// The `validate` surface: load in collecting mode and, only on a config that lowered
 /// cleanly, run the wiring pass too, so a wiring fault on a broken structure is never
-/// noise. A missing main file is a finding.
+/// noise. A missing main file is a finding. The manifest faults are the caller's to splice,
+/// so they are not carded twice.
 ///
 /// `providers` is passed explicitly by every caller, so no build reads the plugins root
 /// and a test is never steered by what is installed.

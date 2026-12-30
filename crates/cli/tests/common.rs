@@ -197,9 +197,9 @@ pub(crate) fn arm_pdeathsig(cmd: &mut Command) {
 ///
 /// Rust's `std::process::Child` does *not* kill on drop (documented std behaviour, not
 /// an oversight), so a bare `Child` held by a **panicking** — or early-returning, or
-/// timed-out — test leaks a daemon that outlives the run. Where an afkd service runs
-/// `cargo test` inside afkd's own systemd cgroup, a leaked daemon wedges the unit's
-/// restart: systemd will not mark the unit inactive until its cgroup is empty, and
+/// timed-out — test leaks a daemon that outlives the run. Where one of afkd's own
+/// services runs `cargo test`, inside the unit's systemd cgroup, a leaked daemon wedges the
+/// unit's restart: systemd will not mark the unit inactive until its cgroup is empty, and
 /// `Restart=always` only fires after deactivation. This guard closes that hole — hold
 /// every real spawn in a `Daemon` and the child dies with the test. It is the same
 /// pattern [`loopback::Loopback`] already uses for its HTTP stub; do not add a second.

@@ -1358,6 +1358,8 @@ mod tests {
     /// A queue capacity frame as afkd.sh knows it: `develop`'s `heavy` to 3.
     const QUEUE_CAPACITY: &str = r#"{"queue_capacity":{"id":"5f0c8a2e-3b1d-4c6e-9a7f-2d4b6e8c0a1f:1","configuration":"develop","queue":"heavy","capacity":3}}"#;
 
+    /// The answer a machine sends once it set the lane, with the capacity the lane holds now, as
+    /// afkd.sh knows it.
     const ANSWER_CAPACITY: &str = r#"{"answer":{"id":"5f0c8a2e-3b1d-4c6e-9a7f-2d4b6e8c0a1f:1","done":"capacity 3","capacity":3}}"#;
 
     /// The answer a machine sends when the configuration has no such queue on it, a misspelt

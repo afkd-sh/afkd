@@ -604,7 +604,9 @@ fn install_mode(source: Option<String>) -> Outcome {
 }
 
 /// The `afk --install FILE` mode: copy the file into the daemon's config folder, validate
-/// the config with it there, and hand it to a running daemon.
+/// the config with it there, and hand it to a running daemon. A config that does not
+/// validate is carded as `afk validate` cards it, and nothing is copied (exit 1); a missing
+/// file is a usage refusal (exit 2).
 fn install_file_mode(file: Option<String>) -> Result<Outcome> {
     let Some(file) = file else {
         eprintln!("{}", render::INSTALL_FILE_USAGE);

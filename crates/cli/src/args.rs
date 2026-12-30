@@ -63,6 +63,8 @@ pub(crate) enum Route {
         /// its file.
         update: bool,
     },
+    /// Shows what a package declares, or one of its names in full, over this host's own plugins
+    /// and the config under `PATH`: it reads this host's files, so a target is refused.
     Doc {
         /// The config path, the first value when it looks like one (`.afk`, `.`, `..`, or
         /// starting `./`, `../` or `/`); `None` is the current directory's `daemon.afk`.

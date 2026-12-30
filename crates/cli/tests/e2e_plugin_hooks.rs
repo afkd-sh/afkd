@@ -2,12 +2,16 @@
 //! config whose `service(kanban)` fills the four hook slots of a proto 2 plugin's main
 //! trigger kind, driven by a headless daemon over the real plugin wire.
 //!
-//! The plugin, `@acme/kanban`, is a shell script that records every request line it is sent
-//! and answers by content, so the record is exactly what crossed the pipe, in order: each
-//! hook's plugin actions as `call` requests, placed against the plugin's own claim
+//! The plugin, `@acme/kanban`, is a shell script that records every request line it is
+//! sent and answers by content, so the record is exactly what crossed the pipe, in order:
+//! each hook's plugin actions as `call` requests, placed against the plugin's own claim
 //! (`poll`), its `classify` and its `finish`. Four units cross it — one whose `on_claim`
 //! fails, one clean whose `on_done` fails, one failed and one parked — so each hook's
-//! moment and each failure rule is read off one run.
+//! moment and each failure rule is read off one run. Its manifest declares the handle type
+//! `kanban.Card`, the slots' signatures and every action's `card: Card` first (reference
+//! §2.10, §10.3, §11.9): each hook passes the card it is handed to its actions, so every
+//! `call` names its item as that card, and each comment reads the item and outcome its slot
+//! is passed, so what afkd handed each slot crosses the pipe too.
 //!
 //! The rest stop the daemon or the service while a run is in flight. A graceful quit
 //! (SIGINT) and a service stop (`afk stop`, or `afkd.stop` from another service) both

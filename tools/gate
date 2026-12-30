@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+set -eu
+# The implement phase's gate: the pipeline's builder and its critic run it instead of bcx. It is
+# `tools/bcx --warm`, on the target/ the builder has already built. Only the commit phase runs
+# the cold `tools/bcx`, once, on the tree it pushes, in a fresh target of its own in memory.
+case "$#" in
+  0) ;;
+  *) echo "usage: tools/gate" >&2; exit 2 ;;
+esac
+cd "$(dirname "$0")/.."
+exec tools/bcx --warm

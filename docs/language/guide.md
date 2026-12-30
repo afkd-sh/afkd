@@ -910,7 +910,7 @@ for _ in 0..<50 {
     "Research the next row of the catalogue — カタログ, or answer done when every row is done.",
   ) {
     Ok(said) => {
-      if said == "klart" {
+      if said == "done" {
         break
       }
     }

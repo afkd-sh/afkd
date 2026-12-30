@@ -25,6 +25,7 @@ use std::time::{Duration, Instant};
 
 use crate::common::*;
 
+/// The budget for each wait on the live daemon.
 const BUDGET: Duration = Duration::from_secs(60);
 
 /// How long a process a run left behind, or a scope, may take to go once its end is ordered.

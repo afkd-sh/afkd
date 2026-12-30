@@ -1,3 +1,5 @@
+//! End-to-end **`afk runs`** tests (ADR-0068, ADR-0079 §2d): the run listing driven as a real
+//! process against a real daemon, over this host's own corpus and over a real TCP bind.
 //!
 //! It also pins how a run that panics lists: failed, with its trace and `run.log`, through a
 //! debug-only test seam.

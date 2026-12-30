@@ -997,7 +997,9 @@ mod tests {
         codex_home: PathBuf,
     }
 
-    /// The stub, which finishes its turn, logs its `CODEX_HOME` under `dir`.
+    /// Runs agent `bot` of service `svc` on card 42 under a confiner that records the
+    /// composed policy, over `store`, with `session` as its setting. The stub, which
+    /// finishes its turn, logs its `CODEX_HOME` under `dir`.
     fn confined_run(dir: &Path, store: SessionStore, session: Option<&str>) -> ConfinedRun {
         use std::os::unix::fs::PermissionsExt;
         let log = dir.join("home.log");

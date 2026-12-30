@@ -2698,6 +2698,9 @@ mod tests {
         }
     }
 
+    /// The post-reload config, in **config order**: two namespaced groups with the second
+    /// written *between* the first and a bare top-level service (a live config's shape, which
+    /// a reorder pass can get wrong), including a wide/emoji member name and a long one.
     fn reloaded_config() -> Vec<ServiceState> {
         vec![
             state("afkd.selfdev", "afkd"),
@@ -3402,6 +3405,7 @@ mod tests {
         )
     }
 
+    /// The card named `name` in `model`.
     fn card_named<'m>(model: &'m DashboardModel, name: &str) -> &'m CardModel {
         model
             .cards
@@ -4810,8 +4814,10 @@ mod tests {
         );
     }
 
-    /// The daemon's table carries the lane at `capacity`, and carries none when the cards
-    /// show none.
+    /// A board of four cards over one wide-glyph, packaged lane plus a lane-less one —
+    /// the shape the lane keys have to act on: three members whose capacity must move
+    /// together, and one selection that can take neither key. The daemon's table carries the
+    /// lane at `capacity`, and carries none when the cards show none.
     fn lane_board(capacity: Option<u32>) -> DashboardModel {
         let mut model = model_with(
             ["媒体.encode", "媒体.thumbs", "媒体.render", "solo"]

@@ -724,7 +724,7 @@ the tree is, and `s node output` on the tree (the key lands you on the log). Onl
 log, where `s` toggles in place, is it the plain `s scope` — **stateless** in the footer,
 because the live scope lives in the log pane's own title (`Log · <node>` when scoped to the
 tree cursor's node, `Log · all` whole-service), so cursor movement re-titles the pane rather
-than the footer (slice C).
+than the footer.
 
 **The list footer is five keys.** `layout::footer` composes the same five on every
 selection, in one order: `t run now`, `o output`, `Enter peek`, `x stop`, `? help` — the keys
@@ -845,7 +845,7 @@ rides the lens affordance instead (`busy only (b)`, above).
 **No footer wears a cursor or a tree glyph.** Every selection opens on a key, flush at column 0
 (matching the title row and the `Service` header). Selection is carried by the
 row's background bar — the list dropped its `> ` marker and the gutter that held it in
-`9a41833` — so a `▸` on the footer marks a cursor that no longer exists, and it is a scaled
+`1d7ab10` — so a `▸` on the footer marks a cursor that no longer exists, and it is a scaled
 `▶`, the running-state glyph, sitting two cells from the real badge: the triangle family is
 reserved for **state** (§5, `layout.rs`'s `group_row_label` note). A chevron belongs to a
 row that has a subtree to toggle; on a group header the footer words that state in the

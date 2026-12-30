@@ -1376,7 +1376,9 @@ printf '%s\n' '{SUCCESS_ENVELOPE}'"#,
 
     /// A stub that behaves like `claude --input-format stream-json`: it reads user
     /// message frames off stdin, records each one, answers every frame with a terminal
-    /// `result` envelope, and exits when the pipe closes.
+    /// `result` envelope, and exits when the pipe closes. That last property is the one
+    /// that matters — a worker that failed to close stdin would hang here, which is
+    /// exactly the production failure worth catching.
     fn streaming_stub(record: &std::path::Path) -> (tempfile::TempDir, std::path::PathBuf) {
         shell_stub(&format!(
             r#"while IFS= read -r line; do

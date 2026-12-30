@@ -6978,8 +6978,10 @@ mod tests {
         }
     }
 
-    /// Its members are deliberately awkward — a wide/emoji name and a long one — so the ordering
-    /// pass is exercised on real names rather than `s1`/`s2`.
+    /// A post-reload config order in a live daemon's shape, which a reorder pass can get wrong: the
+    /// `afkd` group, then a `lunchbox` group written **between** it and the bare top-level
+    /// `printouts`. Its members are deliberately awkward — a wide/emoji name and a long one —
+    /// so the ordering pass is exercised on real names rather than `s1`/`s2`.
     const RELOADED_ORDER: [&str; 6] = [
         "afkd.selfdev",
         "afkd.prune_runs",
@@ -7101,8 +7103,10 @@ mod tests {
 
     #[test]
     fn a_reload_reorder_keeps_the_cursor_on_its_row() {
-        // The cursor follows the *service* across the reorder, not the index — `printouts` is
-        // row 3 before the added group lands and row 7 after it.
+        // The cursor follows the *service* across the reorder, not the index —
+        // `printouts` is row 3 before the added group lands and row 7 after it. Driven with a
+        // peek block **open on a service above it** as well, so the reorder and a heartbeat
+        // peek refresh shift the cursor's row together, the way they do on a live board.
         let mut m = pre_reload_dashboard();
         add_lunchbox(&mut m);
         grow_peek(&mut m, "afkd.selfdev");

@@ -283,7 +283,8 @@ fn pretty_key(key: &str) -> String {
     }
 }
 
-/// Unchanged without a scheme or a path.
+/// A URL-shaped value trimmed to its path tail: `https://kanban.test/b/At7UjH6z/noodles`
+/// reads `…/b/At7UjH6z/noodles`. Unchanged without a scheme or a path.
 fn trim_url_tail(value: &str) -> String {
     if let Some(scheme) = value.find("://") {
         let host_start = scheme + 3;

@@ -100,10 +100,12 @@
 //!     hand-written strings — over the applied *and* the failed frame, since only the
 //!     latter is the fault a build rejection produces.
 //!
-//! 18. Both must print one table, so the rows are folded once from one adversarial corpus
-//!   ([`run_corpus`]) and rendered both ways — any field that fails to round-trip through the
-//!   document, and any column the wire path spells differently, reddens here rather than in
-//!   an e2e.
+//! 18. [`the_local_and_remote_run_listings_render_one_corpus_the_same_way`] — one run corpus
+//!     is listed over two transports: read off this host's own disk, or off the wire from the
+//!     daemon an `@host` target names. Both must print one table, so the rows are folded once
+//!     from one adversarial corpus ([`run_corpus`]) and rendered both ways — any field that
+//!     fails to round-trip through the document, and any column the wire path spells
+//!     differently, reddens here rather than in an e2e.
 //!
 //! 19. [`the_width_a_script_reads_equals_the_width_the_dashboard_folds`] — one
 //!     [`Meta::QueueCapacity`](afkd_wire::proto::Meta::QueueCapacity) broadcast is read by
@@ -991,6 +993,7 @@ fn group_members(model: &DashboardModel, group: &str) -> usize {
     model.visible_cards().filter(|c| c.group == group).count()
 }
 
+/// The card names in `model`, in row order — the card set both drop surfaces must agree on.
 fn card_names(model: &DashboardModel) -> Vec<&str> {
     model.cards.iter().map(|c| c.name.as_str()).collect()
 }
@@ -1834,9 +1837,11 @@ fn the_reload_line_a_script_prints_equals_the_one_the_footer_flashes() {
 
 #[test]
 fn the_local_and_remote_run_listings_render_one_corpus_the_same_way() {
-    // The local arm renders the rows it folded; the remote arm renders the rows a JSON
-    // document carried. So the two are folded **once**, from the same disk, and rendered both
-    // ways: any field that fails to round-trip, and any column the wire path spells
+    // Item 18: `afk runs` lists one corpus over two transports — read off this host's
+    // own disk, or off the wire from the daemon an `@host` target names — and prints one table
+    // either way. The local arm renders the rows it folded; the remote arm renders the rows a
+    // JSON document carried. So the two are folded **once**, from the same disk, and rendered
+    // both ways: any field that fails to round-trip, and any column the wire path spells
     // differently, reddens here rather than in an e2e.
     const ENDPOINT: &str = "orion:8788";
     let now = CORPUS_NOW_MS;

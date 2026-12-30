@@ -1,0 +1,47 @@
+#!/usr/bin/env bash
+set -eu
+# Layer B of the daemon-leak defense (ADR-0058): sweep any leftover e2e test
+# daemon after a `cargo test` step. A `bcx`/agent watchdog that SIGKILLs the test
+# binaries skips their `Daemon` Drop guards, orphaning the `afkd` daemons they
+# spawned; their cgroup membership survives reparenting, so they pin the
+# `afkd.service` cgroup and stall the next self-update restart. This sweeps them.
+#
+# The match is deliberately precise: a process is swept only when its real
+# executable (the `/proc/<pid>/exe` symlink, not a loose cmdline substring) is
+# exactly `<root>/target/<profile>/afkd` — one profile segment directly under
+# `target/` — or `<target>/<profile>/afkd` for a target dir passed second. So
+# `target/<profile>/deps/<test-bin>` never matches, and an installed
+# `~/.local/bin/afkd` daemon and any `afk top` session — which never live under
+# this repo's `target/` — are provably outside the match.
+#
+# Advisory: a sweep never reddens the gate on its own (it always exits 0). `root`
+# defaults to this repo's checkout; a caller may pass it explicitly (the test does).
+# A build with a target dir of its own, as a cold bcx's, passes that dir second.
+
+root="${1:-$(git -C "$(dirname "$0")/.." rev-parse --show-toplevel)}"
+# Canonicalize to the physical path so it lines up with the canonical target of the
+# `/proc/<pid>/exe` readlink below.
+root="$(cd "$root" && pwd -P)"
+# A target dir passed second is resolved the same way. The default is not resolved through a
+# link: a worktree's linked target may be shared with other worktrees, whose test daemons run
+# from it.
+if [ $# -ge 2 ]; then
+  target="$(cd "$2" 2>/dev/null && pwd -P)/" || exit 0
+else
+  target="$root/target/"
+fi
+
+# `pgrep -x afkd` matches by comm (the exe basename) and, crucially, excludes its own
+# pid — sidestepping the self-match trap a bare name scan would hit.
+for pid in $(pgrep -x afkd 2>/dev/null || true); do
+  exe="$(readlink "/proc/$pid/exe" 2>/dev/null || true)"
+  # Strip the `<root>/target/` prefix; what remains must be exactly `<profile>/afkd`
+  # (one path segment before `afkd`), so a deeper `deps/<bin>` path is excluded.
+  rest="${exe#"$target"}"
+  if [[ "$exe" != "$rest" && "$rest" == */afkd && "$rest" != */*/afkd ]]; then
+    echo "swept leaked test daemon: $pid $exe"
+    kill -KILL "$pid" 2>/dev/null || true
+  fi
+done
+
+exit 0

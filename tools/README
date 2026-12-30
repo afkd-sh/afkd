@@ -1,0 +1,168 @@
+tools/ — thin dev-command wrappers
+
+Extension-less scripts over common cargo workflows. Run them from the
+repo root (cargo discovers the workspace). Each is `#!/usr/bin/env bash`
+with `set -eu`, unless its entry below says otherwise.
+
+  sloc     Count Rust LOC under crates/. Uses `tokei crates` if available,
+           else falls back to `find crates -name '*.rs' -exec wc -l {} +`.
+           `--split` (needs python3, stdlib only) instead prints one row per
+           crate, and a total row, of non-blank `*.rs` lines in three columns:
+             tests     every file under crates/*/tests/; every file a
+                       `#[cfg(test)] mod x;` loads, `#[path]` honoured, and
+                       the files those load in turn; any testutil.rs or
+                       tests.rs; and every line from the first `#[cfg(test)]`
+                       that opens an inline `mod x {` to the end of its file.
+             comments  the other lines whose first non-blank characters are
+                       `//`, so `///` and `//!` too.
+             code      the rest. Blank lines count in no column.
+           It is line-based, not a Rust parser: `#[cfg(test)]` matches that
+           spelling only, so on a lone item (a const, a fn) it leaves the item
+           in code; `/* */` comments count as code; files that are not Rust
+           (test fixtures) count nowhere.
+  tt       cargo test --workspace --locked "$@"   (full suite; args narrow it)
+  soak     Loop-run the concurrency-heavy afkd-engine suite (watch/trigger/
+           supervisor/StopToken) N times under a per-iteration timeout, stopping
+           on the first failure or hang. COUNT = first arg, else $SOAK_COUNT,
+           else 50; extra args pass to cargo test (e.g. `soak 100 supervisor`).
+  rx       cargo run --bin afk -- "$@"  (run afk, every command; the daemon is cargo run --bin afkd)
+  cc       cargo clean                            (target/ only)
+  bx       cargo build --release
+  bcx      The full local gate from a cold tree: first a toolchain check, which
+           refuses (exit 1) a rustc whose release is not the one rust-toolchain.toml pins
+           or a clippy that is not that release's, so the gate and CI run one
+           clippy against clippy.toml; then a fresh target of its own
+           under ${TMPDIR:-/tmp} (in memory; target/bcx-cold/ when that has
+           under 6 GB free), removed when bcx ends, green, red or killed; then
+           fmt --check, clippy -D warnings, doc, build, test (all --workspace
+           --locked, as ci.yml), then a release build. Its test step adds
+           `-- --skip adversarial::`: CI's test step still runs those cases,
+           and tools/timing-tests runs them here. Green bcx => green CI for
+           everything but them. Stops on first failure. (For just a clean
+           release build, use `cc && bx`.) `--warm` builds in the usual target
+           dir and nothing else changes.
+  gate     The gate of the pipeline's builder and critic: `bcx --warm`, on the
+           usual target dir.
+  timing-tests
+           Runs only the adversarial cases (crates/cli/tests/adversarial.rs),
+           `cargo test --workspace --locked --test cli_tests -- adversarial::`,
+           on the target the gate built, so it compiles nothing after a green
+           gate in the same worktree. Run it then, while nothing else builds or
+           runs on the machine. The cases are out of the gate because each
+           fails past half its CPU bound, CPU time grows with the host's load,
+           and the gate's jail cannot see that load. It takes no argument. The
+           command is `--workspace --test cli_tests`, not `-p afkd --test
+           adversarial`: the cases are a module of the one cli_tests program,
+           there is no `adversarial` target, and under resolver 2 `-p afkd`
+           resolves only crates/cli's dev-dependency features, so it would
+           rebuild the workspace.
+  install  Install the release afk and afkd binaries to ~/.local/bin. Thin
+           wrapper over the canonical `cargo xtask install "$@"`.
+  release  The logic .github/workflows/release.yml runs, from the repo
+           root. A channel is `nightly` or a stable tag `vX.Y.Z` equal to
+           `v` and the [workspace.package] version; any other is refused
+           before anything changes.
+             version   that workspace version.
+             resolve EVENT REF SHA
+                       `channel=`, `stamp=` and `expected=` lines for the
+                       run: a push to master is `nightly`, stamped with
+                       SHA and expecting `<version> (nightly SHA)` from
+                       what `afk --version` and `afkd --version` print; a
+                       tag push is that tag, unstamped, expecting
+                       `<version>`; a pull request takes the tag's path
+                       for `v<version>`. Anything else exits 1.
+             pack DIR  writes DIR/afkd-<arch>-linux.tar.gz for x86_64 and
+                       aarch64, each holding that arch's `afk` and `afkd`
+                       (mode 0755, at the top level) from DIR's four bare
+                       files afk-<arch>-linux and afkd-<arch>-linux. Writes
+                       nothing and names the file if one is missing.
+             sums DIR  writes DIR/SHA256SUMS over the six files, by bare
+                       name: the four bare binaries, then the two tarballs.
+                       Names the file and writes nothing if one is missing.
+             notes CHANNEL
+                       `Built from <sha>: <subject>` for HEAD, or for a
+                       stable tag its CHANGELOG.md section (a `## ` heading
+                       whose first word is X.Y.Z, vX.Y.Z, [X.Y.Z] or
+                       [vX.Y.Z]) when there is one.
+             publish CHANNEL DIR [--dry-run]
+                       moves the `nightly` tag to HEAD, then creates the
+                       release, or edits it and replaces its seven files,
+                       the six of `sums` and SHA256SUMS (`--clobber`). A
+                       nightly is a prerelease never marked latest; a
+                       stable release is marked latest. Each change is
+                       printed with a `+ ` first; `--dry-run` only looks
+                       the release up and prints them.
+           crates/cli/tests/release_tool.rs runs it with a fake `gh`.
+  commit-msg <message-file>
+           The commit-msg hook. Refuses a message that strays from CONTRIBUTING.md's
+           *Working on the code*: a subject that is not a lower-case
+           Conventional Commit, is over 72 characters or ends in a full stop,
+           or has no blank line after it. A merge and a fixup!, squash! or
+           amend! pass. Link it in with
+           `ln -s ../../tools/commit-msg .git/hooks/commit-msg`.
+  no-co-author
+           `#!/usr/bin/env python3`, stdlib only. The Claude Code PreToolUse
+           hook .claude/settings.json runs before every tool call of a
+           session started in the repo, whichever repo the call commits in.
+           Reads the pending call as JSON on stdin and refuses it (exit 2,
+           the reason on stderr) when any string it would write holds a
+           co-author trailer, the key followed by a colon or `=`; the text
+           an edit replaces is not read, so a trailer can be taken out.
+           Input that is not a JSON object is its own fault: exit 1, which
+           Claude Code reports without refusing the call.
+  no-pgrep-wait
+           `#!/usr/bin/env python3`, stdlib only. The Claude Code PreToolUse
+           hook .claude/settings.json runs before every Bash call of a
+           session started in the repo; it acts only inside a run of afkd's pipeline,
+           where AFKD_SCRATCH_DIR is set, and lets every call through
+           elsewhere. Refuses (exit 2, the reason on stderr) a command that
+           runs pgrep or pkill with `-f` in any flag group or `--full`,
+           whose wait matches its own shell and never ends; quoted text and
+           heredoc bodies are not read as commands, but a `$(…)` or backtick
+           substitution inside double quotes is. Input that is not a JSON
+           object is its own fault: exit 1.
+  upgrade  cargo upgrade --incompatible && cargo update   (needs cargo-edit;
+           errors with an install hint if cargo-upgrade is missing)
+  vscode   Install the afk language's syntax-highlighting extension into VS Code
+           (tools/vscode-afkd/). The vsix is afkd-<package.json version>.vsix;
+           it is packaged from source with vsce (needs node/npx; under nvm, a
+           login shell) when missing or older than any extension file, then
+           installed; reload the window after. --build forces a repackage;
+           $CODE overrides the editor CLI.
+  first-try
+           `#!/usr/bin/env python3`, stdlib only. Measure how often an agent
+           writes a job that passes `afk validate` on the first try: for each
+           description under evals/first-try/tasks/, a `claude -p` given only
+           afkd's docs writes job/daemon.afk in a temp dir outside any git
+           work tree; validate runs on it once, with each variable a task's
+           closing `env:` line names set to a 32-character placeholder, and
+           the report (stdout and report.md) says `P/N passed` with the errors
+           of the rest. A job whose agent errored is not measured. Builds this
+           checkout's afk unless --afk names one; --model picks the model,
+           else claude's default; --print-agent-argv shows the agent command.
+           Exit 2 on its own faults, a run with no job measured included.
+           Needs a logged-in claude, spends money and is in NO gate.
+           evals/first-try/README.md says how to read, compare and record a
+           result.
+
+The test step in both `bcx` and ci.yml runs under GNU `timeout` (600s hard
+limit, 30s kill grace) so a deadlocked test returns 124 (red) within a bounded
+wall-clock instead of parking the gate forever. `soak` (nightly / manual via
+.github/workflows/soak.yml) is the matching diagnosis tool: engine-scoped and
+loopable, it pinpoints which suite hangs.
+
+These are deliberately thin and do NOT alias the full CI gate. The
+authoritative gate lives in .github/workflows/ci.yml, which runs five
+separate steps:
+
+  cargo fmt --all --check
+  cargo clippy --workspace --all-targets --locked -- -D warnings
+  RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --document-private-items --locked
+  cargo build --workspace --locked
+  cargo test --workspace --locked
+
+`bcx` runs the same five, then a release build, on the toolchain rust-toolchain.toml pins: it
+refuses any other rustc or clippy first, and moving the pin moves clippy.toml with it. Its test
+step adds `-- --skip adversarial::`, while CI's test step still runs those cases, so a green
+bcx means a green CI for everything but them; tools/timing-tests runs them. `tt` may differ
+from the locked CI test step; rely on ci.yml for parity.
