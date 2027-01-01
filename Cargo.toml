@@ -34,7 +34,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.2.956"
+version = "0.2.957"
 edition = "2021"
 license = "MIT OR Apache-2.0"
 homepage = "https://afkd.sh"
@@ -80,7 +80,7 @@ cast_precision_loss = "allow"
 cast_sign_loss = "allow"
 # Clippy's lint list: an item may repeat its module's name (`config::ConfigError`).
 module_name_repetitions = "allow"
-# Clippy's lint list: a long fn is split one crate at a time by the code passes, not by a lint.
+# Clippy's lint list: a long fn is split by the change that edits it, not by a lint.
 too_many_lines = "allow"
 # Clippy's lint list: a lint is silenced by `#[expect]`, which fails once the lint stops firing.
 allow_attributes = "warn"

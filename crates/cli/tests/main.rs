@@ -73,6 +73,7 @@ mod e2e_typed_reply;
 mod e2e_validate;
 mod e2e_watch;
 mod e2e_webui_example;
+mod file_length;
 mod first_try;
 mod item_order;
 mod live_bwrap_confinement;

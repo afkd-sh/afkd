@@ -1,6 +1,7 @@
 # ADR-0077 — Version numbering: the patch counts commits, the minor is the break marker
 
-Status: accepted. 2026-08-29. The workspace version moves from `0.1.554` to **`0.2.0`**,
+Status: accepted; amended 2027-01-01 (§1, §2, §5: where the rule is written). 2026-08-29.
+The workspace version moves from `0.1.554` to **`0.2.0`**,
 and each component is given a meaning it did not have: the **patch** stays the commit
 counter that the commit phase increments on every commit, the **minor** becomes the
 **break marker** — it moves in the commit that lands a change breaking an existing install,
@@ -100,3 +101,8 @@ The one mechanical consequence is in `docs/agents/40-commit.md` step 2, written 
 the same commit as this record: **a commit that itself performs a manual minor bump does
 not also bump the patch.** Without that carve-out the pipeline's automatic `+1` would land
 this very commit as `0.2.1` and start the era one off.
+
+> **Amendment (2027-01-01) — the rule holds for every commit.** §1, §2 and §5 cite step 2 of
+> `docs/agents/40-commit.md`. That page now holds the rules for a commit, and its *The version*
+> section has both halves: every commit raises the patch number, and a commit that raises the
+> minor number does not raise the patch number too. What each number means is unchanged.

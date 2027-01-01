@@ -41,7 +41,7 @@ with `set -eu`, unless its entry below says otherwise.
            everything but them. Stops on first failure. (For just a clean
            release build, use `cc && bx`.) `--warm` builds in the usual target
            dir and nothing else changes.
-  gate     The gate of the pipeline's builder and critic: `bcx --warm`, on the
+  gate     The gate to run while you work on a change: `bcx --warm`, on the
            usual target dir.
   timing-tests
            Runs only the adversarial cases (crates/cli/tests/adversarial.rs),
@@ -113,7 +113,7 @@ with `set -eu`, unless its entry below says otherwise.
   no-pgrep-wait
            `#!/usr/bin/env python3`, stdlib only. The Claude Code PreToolUse
            hook .claude/settings.json runs before every Bash call of a
-           session started in the repo; it acts only inside a run of afkd's pipeline,
+           session started in the repo; it acts only inside a run,
            where AFKD_SCRATCH_DIR is set, and lets every call through
            elsewhere. Refuses (exit 2, the reason on stderr) a command that
            runs pgrep or pkill with `-f` in any flag group or `--full`,

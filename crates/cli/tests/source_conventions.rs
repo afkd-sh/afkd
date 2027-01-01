@@ -29,7 +29,7 @@ use std::process::Command;
 
 /// The repository root, reached from this crate the way the `llms.txt` contract
 /// reaches it.
-const REPO_ROOT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
+pub(crate) const REPO_ROOT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
 
 /// The traits a reader or writer is bound by.
 const IO_TRAITS: &[&str] = &["Read", "Write", "BufRead"];
@@ -94,7 +94,7 @@ fn tracked(suffix: &str) -> Vec<String> {
 }
 
 /// Every tracked Rust source under `crates/`, with its text.
-fn rust_sources() -> Vec<(String, String)> {
+pub(crate) fn rust_sources() -> Vec<(String, String)> {
     tracked(".rs")
         .into_iter()
         .map(|path| {

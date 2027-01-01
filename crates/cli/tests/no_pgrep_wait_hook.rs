@@ -1,6 +1,6 @@
-//! The wait contract: **inside a run of afkd's pipeline, no Bash call waits on a process by
-//! `pgrep -f` or `pkill -f`**. The Bash tool runs such a loop in a shell whose own command line
-//! holds the pattern, so the match never goes away and the call holds until its hour runs out.
+//! The wait contract: **inside a run, no Bash call waits on a process by `pgrep -f` or
+//! `pkill -f`**. The Bash tool runs such a loop in a shell whose own command line holds the
+//! pattern, so the match never goes away and the call holds until its hour runs out.
 //!
 //! The project's `.claude/settings.json` runs `tools/no-pgrep-wait` before every Bash call of a
 //! session started in the repo. Inside a run, where `AFKD_SCRATCH_DIR` is set, it refuses a
@@ -56,7 +56,7 @@ fn settings() -> Value {
 
 /// Runs the hook with `stdin` as its input, as Claude Code runs a `PreToolUse` hook, with
 /// `AFKD_SCRATCH_DIR` set to `scratch` or, for `None`, unset: this suite itself may run inside
-/// a run of afkd's pipeline.
+/// a run.
 fn run_hook(stdin: &[u8], scratch: Option<&str>) -> Output {
     let mut command = Command::new(root().join("tools/no-pgrep-wait"));
     match scratch {

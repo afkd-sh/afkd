@@ -1,8 +1,10 @@
-# afkd code-quality bar (read when you write or judge code)
+# The code-quality bar
 
-This is a Rust codebase that holds a **high** bar: soundness, correctness,
-clear separation of concerns, and idiomatic Rust. Match the surrounding code's
-style, naming, and comment density. New behaviour gets tests.
+This is a Rust codebase that holds a **high** bar: soundness, correctness, clear separation of
+concerns, and idiomatic Rust. Match the style, naming and comment density of the code around a
+change, where that code follows these rules. *No hacks* in
+[`00-conventions.md`](00-conventions.md) comes before all of them, and the tests have
+[a page of their own](20-tests.md).
 
 Each topic below opens with the official sources afkd follows, says what the gate checks, and
 states as afkd's own only what those sources leave open. A departure from a source is either
@@ -19,6 +21,38 @@ published crate's public API, and nothing here is published, so afkd reads them 
   boxed into a `dyn Error` chain, needs no `Error` impl. An afk-language error **value**, such
   as `engine::eval::value::CallError`, is not a Rust error at all.
 
+## One job each
+
+No official source covers this. A reader holds it.
+
+- Each function, type, module and crate has one job and one reason to change. Its doc comment
+  says that job in one sentence. If the sentence needs an "and", split it.
+- Two decisions that do not depend on each other are two functions.
+- Deciding is apart from doing. Logic takes values and returns values, and its caller reads the
+  file, the clock or the process and carries out the result.
+- A general part names nothing of the part that uses it. The dependencies between modules go one
+  way, as those between the crates do ([`CONTRIBUTING.md`](../../CONTRIBUTING.md)).
+- Look for a part that exists before you write one. A calculation, a list or a text that is in
+  two places and must agree is one named item that both read.
+- A number or a text that has a meaning is a named constant.
+- Start with concrete types. Add a generic when several types use it, a trait when it has several
+  implementations or is the seam to something outside the process, and `dyn` when the type is
+  known only as the program runs. Add none of them for a need that may come.
+- Remove a layer that only passes calls on, and delete code that nothing calls.
+
+## State
+
+No official source covers this. A reader holds it.
+
+- A value that changes has one owner, and every other part gets it as an argument or a field.
+- No global value changes: there is no `static` behind a lock, a cell or an atomic, and no
+  `thread_local!`. A `static` table that is built once and never changes is a constant. The tree
+  still has some that do change. No change adds one, and a change that reworks the module of one
+  gives the value an owner.
+- New code takes the program's arguments, environment and working directory as values. It does
+  not read them from the process.
+- States that exclude each other are one enum, and a variant holds what only that state has.
+
 ## Naming
 
 [The API guidelines on naming](https://rust-lang.github.io/api-guidelines/naming.html) and
@@ -28,7 +62,16 @@ The gate: rustc's case lints, and clippy's `upper_case_acronyms` and `wrong_self
 `clippy.toml` sets `upper-case-acronyms-aggressive`, since RFC 430 counts an acronym as one
 word (`HttpClient`), and `avoid-breaking-exported-api = false`, so the naming lints read `pub`
 items in a workspace that publishes nothing. A getter has no `get_` prefix, and an error type's
-words run verb, object, error (`ReadTraceError`); no lint reads either, so the critic does.
+words run verb, object, error (`ReadTraceError`); no lint reads either, so a review does.
+
+afkd's own:
+
+- A thing has one word, the one [the glossary](../glossary.md) gives.
+- A name says what the thing is, or what the function returns or does. It never says who calls
+  it. `Manager`, `Helper`, `Util` and `Data` say nothing: name the job.
+- A yes-or-no value or function reads as a statement: `is_open`, `has_tests`, `starts_word`.
+- The last word says what kind of value it is where the type does not: `_path`, `_at`, `_count`.
+- Two names in one scope differ by more than one letter or a plural.
 
 Nothing is kept.
 
@@ -50,7 +93,16 @@ lints table, `iter_without_into_iter` with `into_iter_without_iter`, and
 of `crates/cli/tests/source_conventions.rs`: no function returns `()` as its error, and a
 generic reader or writer is taken by value.
 
-afkd's own: a `Debug` impl never prints a secret's value. A type holding a password, a token,
+afkd's own, for errors:
+
+- Nothing panics on a failure that can happen. `expect` is for an invariant, and its message
+  names the invariant.
+- No error is dropped. It is returned, or it is logged with what failed and why. A thread that
+  fails tells its owner.
+- There is no fallback for a case that cannot happen, and no default that hides a missing value.
+- A message says what failed, on what, and what the reader can do about it.
+
+afkd's own, for `Debug`: an impl never prints a secret's value. A type holding a password, a token,
 a credential or a webhook route table is `Debug` by hand: it writes its other fields, leaves the
 secret out and ends with `finish_non_exhaustive()`. A type holding an environment prints the
 variables' names without their values (`RunContext`, `WorkerTask`).
@@ -139,6 +191,10 @@ intra-doc link resolves and none spells a target rustdoc would infer; and the gu
 a `//!` line belongs to a file's opening block, so an inline `mod` is documented with `///`
 above it, before its attributes.
 
+afkd's own: a doc comment is in American English, as RFC 1574 asks. Most of the older ones are
+British, and a change respells the ones that it edits
+([*Language*](00-conventions.md#language)). No gate holds a spelling.
+
 Kept on purpose:
 
 - **No doc examples, metadata or release notes** (C-EXAMPLE, C-CRATE-DOC, C-METADATA,
@@ -152,13 +208,6 @@ Kept on purpose:
   summary is that paragraph, wrapped at the 100-column margin. Cutting the 5 402 longer ones to
   one source line is a rewording of the comments. `too_long_first_doc_paragraph` is not enabled:
   its 232 hits are the same rewording.
-- **British spelling in doc comments** (RFC 1574's American English). RFC 1574 asks for American
-  English, as the docs of rustc and the standard library use. afkd's manual spells British. Doc
-  comments are read beside that manual, and most of them already spell the same way: -our 78 to
-  17, -lled 63 to 0. So afkd allows British spelling in doc comments, and it respells none of its
-  existing words either way. Both -ise and -ize stand, since British usage accepts both. No gate
-  holds a spelling.
-
 ## Comments
 
 afkd writes comments the way Rust's own sources do, and defers to these first:
@@ -169,7 +218,7 @@ afkd writes comments the way Rust's own sources do, and defers to these first:
   line comments before block comments, in complete sentences;
 - [the Rust API guidelines on documentation](https://rust-lang.github.io/api-guidelines/documentation.html).
 
-They leave two things open, which afkd decides:
+They leave three things open, which afkd decides:
 
 - **A line comment is in the imperative.** A comment over a function, proc or type,
   `//!` included, describes it in the third person. A comment over a line or a block
@@ -200,6 +249,8 @@ They leave two things open, which afkd decides:
   `TODO` or `FIXME` is a filed issue, not a comment. An ADR cited for a reason is written
   `ADR-NNNN` or `ADR-NNNN §N`, with no amendment date and no `as amended` or `Slice X`
   wording.
+- **A comment is about the code it is on.** A general function's comment says nothing of who
+  calls it, and a fact that belongs to another item is a comment on that item.
 
 The gate refuses a comment that names a card or an issue
 (`crates/cli/tests/no_card_names_in_comments.rs`): a card's shapes, an issue id,
@@ -207,7 +258,7 @@ The gate refuses a comment that names a card or an issue
 that cites the design record for a rule
 (`crates/cli/tests/no_record_citations_in_comments.rs`): a rule is cited at the section of
 the language reference that states it, as `reference §N.M`. The rest of the second rule is
-for the reader and the critic. `crates/cli/tests/source_conventions.rs` holds every
+for a review. `crates/cli/tests/source_conventions.rs` holds every
 full-line comment to the margin below.
 
 Kept on purpose:
@@ -290,6 +341,12 @@ An inner `#![allow]` stays `allow`, with a `reason`: clippy reads only outer att
 crate-wide expectation would go unfulfilled in a target that happens not to hit the lint, such
 as a test binary that uses all of a shared test module.
 
+afkd's own:
+
+- A `match` on one of afkd's own enums names every variant, so a new one does not build until it
+  is handled.
+- A `clone` is there because two owners need the value, never to satisfy the borrow checker.
+
 Kept on purpose:
 
 - **An exhaustive destructure names an unread field `_`** (`unneeded_field_pattern`, 11
@@ -323,8 +380,8 @@ Kept on purpose:
   `(Unknown, Never)` by its first pattern and gives `Never`, where the join is `Unknown`.
 - **Long fns, numeric casts and a name that repeats its module are not linted**
   (`too_many_lines`, `cast_possible_truncation`, `cast_possible_wrap`, `cast_precision_loss`,
-  `cast_sign_loss` and `module_name_repetitions`, allowed in the lints table). A long fn is split
-  one crate at a time by the code passes, not by a lint sweep. The cast lints read an `as` by
+  `cast_sign_loss` and `module_name_repetitions`, allowed in the lints table). A long fn is split by the
+  change that edits it, not by a lint sweep. The cast lints read an `as` by
   its types alone, and the casts they flag convert to the type an API takes (a terminal cell
   count as `u16`, a pid as `i32`, sub-second millis as `u16`) from a value bounded by what it
   measures. An item may repeat its module's name (`config::ConfigError`); clippy files that lint
@@ -388,42 +445,29 @@ Kept on purpose:
   working directory or another process-wide state, is a `[[test]]` of its own with its reason
   beside it. None does.
 
-## Modules and visibility
+## Modules, files and visibility
 
 [The Rust book on packages, crates and modules](https://doc.rust-lang.org/book/ch07-00-managing-growing-projects-with-packages-crates-and-modules.html).
 
 The gate: rustc's `unreachable_pub`, so a `pub` item no other crate can reach is `pub(crate)`,
-and clippy's `mod_module_files`, so a module with children is `foo.rs` beside `foo/`.
+and clippy's `mod_module_files`, so a module with children is `foo.rs` beside `foo/`; and
+`crates/cli/tests/file_length.rs`, which holds the length of a file.
+
+afkd's own, where the lines of a file's tests do not count:
+
+- **A Rust file has at most 800 lines.** The files that were longer when the limit came are in
+  `LONG_FILES`, each with its length. Such a file may only get shorter. A change that shortens
+  one lowers its entry, and removes the entry once the file is within the limit. No entry is
+  added, except for a listed file that moves.
+- **Aim for at most 500 lines.** New code for a file that has more goes in a file of its own.
+- **Split a file by its jobs**, each new file named for the one it holds, never for its place in
+  the old file.
 
 Nothing is kept.
 
 ## afkd's own rules
 
 No Rust source covers these.
-
-**Observe a runtime-observable change.** When a change is runtime-observable
-(TUI rendering/keys, supervisor state transitions, language parsing/validation), a
-green unit test is not enough: drive the behaviour (an e2e/PTY test, a
-`validate`/`doctor` run, a scripted `-i` session) so the change is actually
-*observed*, not just asserted. For a user-facing TUI change, prefer driving the
-app itself (a `script -qec` PTY session with realistic data, or `afk trace
-<run>`, which prints the narration tree) over a canned fixture.
-
-**Verify with realistic inputs, and assert parity across duplicated
-surfaces.** These apply to any change that **renders, parses, or formats** data,
-or **duplicates a surface** that already renders existing data — not to a pure
-refactor, a rename, or a one-word string fix. When they apply:
-
-- **Realistic/adversarial inputs.** Exercise the inputs that break things —
-  multi-line, unicode/wide, long, empty vs. rich, guard/zero-output — not
-  `foo`/`bar` or one short single-line placeholder, which only re-encode the
-  blind spot the code already has.
-- **Parity for duplicated surfaces.** When two paths render or fold the *same*
-  datum (the service peek vs. the run tree, the on-attach backfill vs. the live
-  stream, a footer vs. its help legend), add a **parity test** that asserts they
-  read the *same* value over one realistic/adversarial fixture — not two
-  hand-written expected strings — or justify the difference. See `crates/client/src/parity.rs` for the pattern
-  (a shared fixture module reused by both assertions).
 
 For a TUI render surface specifically (list/log/tree/info/footer/help/modal), the
 casing, key-hint, terminology, formatting, glyph/color, layout, and footer-parity

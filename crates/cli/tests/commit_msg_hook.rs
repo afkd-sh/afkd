@@ -2,10 +2,9 @@
 //! laid out the way CONTRIBUTING.md's *Working on the code* says**, and lets through the
 //! ones git writes itself while a branch is still being worked on.
 //!
-//! The hook is what keeps the rule from rotting: the pipeline's commit agent reads
-//! the same paragraph, but a prompt only asks, so a subject with its body run on
-//! after it reached `master` more than once before the hook stood in the way. Each
-//! case runs the real script on a message file, as git runs it.
+//! The hook is what holds the rule, since a paragraph only asks: without it, a
+//! subject with its body run on after it reaches `master`. Each case runs the real
+//! script on a message file, as git runs it.
 
 use std::io::Write;
 use std::path::PathBuf;

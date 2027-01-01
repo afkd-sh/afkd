@@ -55,9 +55,8 @@ Two kinds of document live here, and a file's kind is readable from its banner:
   backward-compatibility code before 1.0, so a rename removes the old spelling rather
   than aliasing it; [ADR-0075](adr/0075-xdg-base-directories.md) — where afkd's files
   live; and [ADR-0077](adr/0077-version-numbering.md) — what the version number means.
-- **[`agents/`](agents/README.md)** — how afkd ships itself: its own pipeline's
-  prompts (`plan → critique → implement → critique → commit`) and their shared
-  conventions.
+- **[`agents/`](agents/README.md)** — the rules for a change to afkd: what holds for
+  every change, the code-quality bar, the tests, the commit and the review.
 
 ## Living ledgers
 

@@ -12,8 +12,8 @@ set -eu
 # when that filesystem has less than 6 GB free. It removes the directory when it ends, green,
 # red or killed, and leaves target/, and anything target/ links to, as they were.
 # `--warm` builds in the usual target dir, and that is the only difference: it is what
-# `tools/gate` runs, on a target/ the builder has just built. The cold form is CI's
-# mirror and the commit phase's final pre-flight.
+# `tools/gate` runs, on a target/ the work has just built. The cold form is CI's mirror, for
+# the tree that goes to master.
 case "$#:${1-}" in
   0:) warm=0 ;;
   1:--warm) warm=1 ;;

@@ -1,19 +1,12 @@
-# How afkd ships itself
+# The rules of this repository
 
-afkd develops afkd. A tracker trigger, from a tracker plugin, claims an issue and
-starts a run for it; a builder agent works in this repository under an OS jail; a
-critic agent gates each phase and only signs off work it would stake its name on;
-a human reviews the result. The issue's state follows the run as it starts,
-finishes or fails.
+Each page here holds rules for a change to afkd, and each rule is on one page:
 
-```text
-  plan → critique → implement → critique → commit
-            │                      │
-            └──────────────────────┴─ no marker: the phase runs again
-```
+- [`00-conventions.md`](00-conventions.md): what holds for every change.
+- [`10-code.md`](10-code.md): the code, each topic with its official source.
+- [`20-tests.md`](20-tests.md): the tests.
+- [`40-commit.md`](40-commit.md): the commit, its version and its message.
+- [`60-review.md`](60-review.md): what a review checks, and what happens to a fault.
 
-The prompts are checked in beside this page, starting with
-[`00-conventions.md`](00-conventions.md). The last review before a change is
-merged has its own guide, [`60-review.md`](60-review.md). An agent's skills ship inside
-plugins — `@afkd/telegram`'s `telegram`, and each tracker's own — as
-[Skills](../configuration.md#skills) says.
+[`CONTRIBUTING.md`](../../CONTRIBUTING.md) has the crates, the gate and the layout of a commit
+message.

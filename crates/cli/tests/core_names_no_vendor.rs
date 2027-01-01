@@ -52,15 +52,15 @@ const SEMI_ITEMS: [&str; 6] = ["const", "static", "use", "type", "let", "extern"
 
 /// What one file's tokens hold.
 #[derive(Debug, Default, PartialEq, Eq)]
-struct Scan {
+pub(crate) struct Scan {
     /// Each identifier or literal outside test code that names a vendor, with its line.
     hits: Vec<(usize, String)>,
     /// The file modules a test gate declares, as `mod NAME;`.
-    test_mods: Vec<String>,
+    pub(crate) test_mods: Vec<String>,
 }
 
 /// Reads `source`'s tokens: its vendor hits outside test code, and its test file modules.
-fn scan(source: &str) -> Result<Scan, LexError> {
+pub(crate) fn scan(source: &str) -> Result<Scan, LexError> {
     let mut scan = Scan::default();
     walk(source.parse()?, &mut scan);
     Ok(scan)
@@ -246,7 +246,7 @@ fn rust_files(dir: &Path) -> Vec<PathBuf> {
 /// # Panics
 ///
 /// When a module has no file where rustc would look, so a resolution slip is loud.
-fn test_files(file: &Path, test_mods: &[String]) -> Vec<PathBuf> {
+pub(crate) fn test_files(file: &Path, test_mods: &[String]) -> Vec<PathBuf> {
     let parent = file.parent().expect("a source file is in a directory");
     let stem = file
         .file_stem()

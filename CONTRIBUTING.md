@@ -59,6 +59,9 @@ records why the choice belongs to the wiring crate (ADR-0011).
 
 ## Working on the code
 
+[`docs/agents/`](docs/agents/README.md) has the rules for a change: what holds for
+all of it, the code, the tests, the commit and the review.
+
 `tools/bcx` is the gate. It runs from a cold tree — a fresh target of its own
 in memory, under `${TMPDIR:-/tmp}`, removed when it ends, so the usual `target/`
 is left as it was — then `cargo fmt --all --check`,
@@ -68,11 +71,10 @@ finishes with a release build. Its test step skips the adversarial cases
 (`-- --skip adversarial::`), which CI's still runs, so a green `bcx` predicts a
 green CI for everything but them. Those cases measure CPU time, which grows with
 the host's load, so `tools/timing-tests` runs them alone, after a green gate and
-while the machine is otherwise quiet. `tools/gate`
-is the warm gate the builder and critic of afkd's own pipeline run
-(`tools/bcx --warm`); `tools/bcx` stays the cold one. `tools/tt` is the test
-suite alone, `tools/rx` runs afk from the tree, `tools/soak` loop-runs the
-concurrency-heavy engine tests, and `tools/README` documents the rest.
+while the machine is otherwise quiet. `tools/gate` is the same gate warm
+(`tools/bcx --warm`), in the usual `target/`, for the work on a change. `tools/tt`
+is the test suite alone, `tools/rx` runs afk from the tree, `tools/soak` loop-runs
+the concurrency-heavy engine tests, and `tools/README` documents the rest.
 
 CI ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) runs the same steps in
 the same order: Format, Clippy, Docs, Build, Test. The install script's tests need
@@ -80,8 +82,9 @@ the same order: Format, Clippy, Docs, Build, Test. The install script's tests ne
 `busybox` is the `busybox-static` package, which CI installs before Test.
 
 House rules: `rustfmt.toml` wraps at 100 columns, `unreachable_pub` is warned in
-the workspace lints and denied by clippy's `-D warnings`, and `--locked` is
-everywhere because `Cargo.lock` is committed. There are
+the workspace lints and denied by clippy's `-D warnings`, a Rust file has at most
+800 lines without its tests, which `crates/cli/tests/file_length.rs` holds, and
+`--locked` is everywhere because `Cargo.lock` is committed. There are
 **390+ test files across the workspace**, most of them colocated `#[cfg(test)]`
 modules rather than integration tests.
 
@@ -97,12 +100,14 @@ subject is one line of at most 72 characters with no full stop at the end, and
 says what the change does. A blank line follows it, then a body of a few lines
 on why, wrapped before column 80, when the subject does not say it all; without
 that blank line git reads the whole first paragraph as the subject. Trailers
-such as `Refs:` come last, after a blank line of their own. No commit carries a
+come last, after a blank line of their own. No commit carries a
 co-author trailer: `.claude/settings.json` holds any Claude Code session started
 in the repo to that, turning off the attribution Claude Code adds and running
 `tools/no-co-author`, which refuses a tool call that writes one. `tools/commit-msg`
 refuses a message that strays from this; link it in with
-`ln -s ../../tools/commit-msg .git/hooks/commit-msg`.
+`ln -s ../../tools/commit-msg .git/hooks/commit-msg`. What a message says, and the
+version each commit raises, are in
+[`docs/agents/40-commit.md`](docs/agents/40-commit.md).
 
 The part no contributor guesses: **the prose is under test.**
 `crates/cli/tests/config_manuals.rs` drives every `conf` fence in `README.md`, in
